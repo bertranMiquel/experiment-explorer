@@ -1,0 +1,36 @@
+name: GitHub preview release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Check version, tests and release assets
+        run: |
+          python3 -B scripts/release_assets.py --check-tag
+          python3 -B scripts/check.py
+          python3 -B scripts/release_assets.py
+      - name: Publish the tested preview and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$RELEASE_TAG" ./*.vsix SHA256SUMS.txt \
+            --verify-tag --title "Experiment Explorer $RELEASE_TAG" \
+            --notes-file RELEASE_NOTES.md --prerelease

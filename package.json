@@ -1,0 +1,320 @@
+{
+  "name": "experiment-explorer",
+  "displayName": "Experiment Explorer",
+  "description": "Explore Slurm/Python experiments, source workflows, output folders and logs locally in VS Code.",
+  "version": "0.20.0",
+  "publisher": "local-research",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Data Science",
+    "Machine Learning",
+    "Visualization"
+  ],
+  "main": "./extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onView:experimentExplorer.current",
+    "onView:experimentExplorer.search",
+    "onView:experimentExplorer.runs",
+    "onCommand:experimentExplorer.refresh"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "experimentExplorer",
+          "title": "Experiments",
+          "icon": "media/experiments.svg"
+        }
+      ]
+    },
+    "views": {
+      "experimentExplorer": [
+        {
+          "id": "experimentExplorer.search",
+          "name": "Search",
+          "type": "webview",
+          "visibility": "visible",
+          "initialSize": 1
+        },
+        {
+          "id": "experimentExplorer.current",
+          "name": "Current experiments",
+          "visibility": "visible",
+          "initialSize": 2
+        },
+        {
+          "id": "experimentExplorer.runs",
+          "name": "Experiments",
+          "initialSize": 5
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "experimentExplorer.showPinned",
+        "title": "Experiments: Show pinned experiments",
+        "icon": "$(pinned)"
+      },
+      {
+        "command": "experimentExplorer.togglePin",
+        "title": "Experiments: Pin or unpin experiment",
+        "icon": "$(pin)"
+      },
+      {
+        "command": "experimentExplorer.openBrief",
+        "title": "Experiments: Open experiment brief",
+        "icon": "$(markdown)"
+      },
+      {
+        "command": "experimentExplorer.openCurrent",
+        "title": "Experiments: Show current experiments",
+        "icon": "$(history)"
+      },
+      {
+        "command": "experimentExplorer.highlightRelated",
+        "title": "Experiments: Highlight related experiments",
+        "icon": "$(target)"
+      },
+      {
+        "command": "experimentExplorer.clearRelated",
+        "title": "Experiments: Clear related highlights",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "experimentExplorer.search",
+        "title": "Experiments: Search experiments",
+        "icon": "$(search)"
+      },
+      {
+        "command": "experimentExplorer.clearSearch",
+        "title": "Experiments: Clear sidebar search",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "experimentExplorer.refresh",
+        "title": "Experiments: Scan repository",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "experimentExplorer.openOverview",
+        "title": "Experiments: Open overview"
+      },
+      {
+        "command": "experimentExplorer.openRun",
+        "title": "Experiments: Open run"
+      },
+      {
+        "command": "experimentExplorer.openGroup",
+        "title": "Experiments: Open experiment group"
+      },
+      {
+        "command": "experimentExplorer.hide",
+        "title": "Experiments: Hide in Explorer",
+        "icon": "$(eye-closed)"
+      },
+      {
+        "command": "experimentExplorer.archive",
+        "title": "Experiments: Archive in Explorer",
+        "icon": "$(archive)"
+      },
+      {
+        "command": "experimentExplorer.restore",
+        "title": "Experiments: Restore in Explorer",
+        "icon": "$(history)"
+      },
+      {
+        "command": "experimentExplorer.restoreParent",
+        "title": "Experiments: Restore parent experiment",
+        "icon": "$(history)"
+      },
+      {
+        "command": "experimentExplorer.visibilityFilter",
+        "title": "Experiments: Show Active, Hidden, Archived, or All",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "experimentExplorer.rename",
+        "title": "Experiments: Rename display label",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "experimentExplorer.createCollection",
+        "title": "Experiments: Create collection",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "experimentExplorer.renameCollection",
+        "title": "Experiments: Rename collection",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "experimentExplorer.deleteCollection",
+        "title": "Experiments: Remove collection",
+        "icon": "$(trash)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "experimentExplorer.showPinned",
+          "when": "view == experimentExplorer.runs",
+          "group": "context@2"
+        },
+        {
+          "command": "experimentExplorer.refresh",
+          "when": "view == experimentExplorer.current",
+          "group": "navigation"
+        },
+        {
+          "command": "experimentExplorer.openOverview",
+          "when": "view == experimentExplorer.current",
+          "group": "navigation"
+        },
+        {
+          "command": "experimentExplorer.highlightRelated",
+          "when": "view == experimentExplorer.runs",
+          "group": "navigation@1"
+        },
+        {
+          "command": "experimentExplorer.clearRelated",
+          "when": "view == experimentExplorer.runs",
+          "group": "context@1"
+        },
+        {
+          "command": "experimentExplorer.search",
+          "when": "view == experimentExplorer.runs",
+          "group": "navigation@0"
+        },
+        {
+          "command": "experimentExplorer.clearSearch",
+          "when": "view == experimentExplorer.search",
+          "group": "navigation"
+        },
+        {
+          "command": "experimentExplorer.refresh",
+          "when": "view == experimentExplorer.runs",
+          "group": "navigation"
+        },
+        {
+          "command": "experimentExplorer.openOverview",
+          "when": "view == experimentExplorer.runs",
+          "group": "navigation"
+        },
+        {
+          "command": "experimentExplorer.visibilityFilter",
+          "when": "view == experimentExplorer.runs",
+          "group": "navigation"
+        },
+        {
+          "command": "experimentExplorer.createCollection",
+          "when": "view == experimentExplorer.runs",
+          "group": "organization"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "experimentExplorer.highlightRelated",
+          "when": "resourceScheme == file",
+          "group": "navigation@100"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "experimentExplorer.highlightRelated",
+          "when": "resourceScheme == file",
+          "group": "navigation@100"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "experimentExplorer.togglePin",
+          "when": "(view == experimentExplorer.runs || view == experimentExplorer.current) && viewItem =~ /^experimentGroup/",
+          "group": "metadata@0"
+        },
+        {
+          "command": "experimentExplorer.openBrief",
+          "when": "(view == experimentExplorer.runs || view == experimentExplorer.current) && viewItem =~ /^experimentGroup/",
+          "group": "navigation@1"
+        },
+        {
+          "command": "experimentExplorer.hide",
+          "when": "(view == experimentExplorer.runs || view == experimentExplorer.current) && (viewItem == experimentGroupActive || viewItem == experimentGroupArchived || viewItem == experimentRunActive || viewItem == experimentRunArchived)",
+          "group": "organization@1"
+        },
+        {
+          "command": "experimentExplorer.archive",
+          "when": "(view == experimentExplorer.runs || view == experimentExplorer.current) && (viewItem == experimentGroupActive || viewItem == experimentGroupHidden || viewItem == experimentRunActive || viewItem == experimentRunHidden)",
+          "group": "organization@2"
+        },
+        {
+          "command": "experimentExplorer.restore",
+          "when": "view == experimentExplorer.runs && (viewItem == experimentGroupHidden || viewItem == experimentGroupArchived || viewItem == experimentRunHidden || viewItem == experimentRunArchived)",
+          "group": "organization@3"
+        },
+        {
+          "command": "experimentExplorer.restoreParent",
+          "when": "view == experimentExplorer.runs && viewItem == experimentRunInherited",
+          "group": "organization@3"
+        },
+        {
+          "command": "experimentExplorer.rename",
+          "when": "(view == experimentExplorer.runs || view == experimentExplorer.current) && viewItem =~ /^experiment(Group|Run)/",
+          "group": "metadata@1"
+        },
+        {
+          "command": "experimentExplorer.renameCollection",
+          "when": "view == experimentExplorer.runs && viewItem == experimentCollection",
+          "group": "metadata@1"
+        },
+        {
+          "command": "experimentExplorer.deleteCollection",
+          "when": "view == experimentExplorer.runs && viewItem == experimentCollection",
+          "group": "metadata@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Experiment Explorer",
+      "properties": {
+        "experimentExplorer.pythonPath": {
+          "type": "string",
+          "default": "python3",
+          "description": "Python 3.9+ executable for the stdlib-only static scanner. No experiment environment needed."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "python3 scripts/check.py",
+    "package": "python3 build_vsix.py"
+  },
+  "license": "SEE LICENSE IN LICENSE",
+  "preview": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bertranMiquel/experiment-explorer.git"
+  },
+  "bugs": {
+    "url": "https://github.com/bertranMiquel/experiment-explorer/issues"
+  },
+  "homepage": "https://github.com/bertranMiquel/experiment-explorer#readme",
+  "keywords": [
+    "slurm",
+    "hpc",
+    "experiments",
+    "python",
+    "research",
+    "pipelines",
+    "visualization"
+  ]
+}

@@ -1,0 +1,39 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.9', '3.12']
+        node: ['22']
+        include:
+          - python: '3.12'
+            node: '24'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Run portable tests and verify the package
+        run: python3 -B scripts/check.py
+      - name: Upload installable preview
+        if: matrix.python == '3.12' && matrix.node == '22'
+        uses: actions/upload-artifact@v7
+        with:
+          name: experiment-explorer-vsix
+          path: '*.vsix'
+          if-no-files-found: error
