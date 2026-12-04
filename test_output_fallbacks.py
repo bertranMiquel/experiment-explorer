@@ -98,6 +98,7 @@ p.add_argument('--results-dir', default='results/input')
 p.add_argument('--output-csv', type=Path, default=Path('tables/summary.csv'))
 ''')
         self.write('run.sh', '#SBATCH -J test\npython entry.py --results-dir results/input\npython removed.py\n')
+        (self.root / 'tables').mkdir()
         snapshot = scan(self.root)
         run = snapshot['runs'][0]
         generated = [folder for folder in run['result_folders'] if folder['role'] == 'generated']

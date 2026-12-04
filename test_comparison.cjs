@@ -2,7 +2,7 @@
 const assert=require('assert/strict');
 const comparison=require('./media/comparison.js');
 const source=(path,line)=>({path,line});
-const make=(id,values,cpus,path,index=0)=>({id,job:{'cpus-per-task':{value:cpus}},commands:[{arguments:{seed:values},positionals:[],source:source(id,4)}],result_folders:[{path,display:path,role:'generated',declarations:[{flag:'output-dir',value:path,status:'literal',role:'generated',command_index:index,source:source(id,4)}]}]});
+const make=(id,values,cpus,path,index=0)=>({id,job:{'cpus-per-task':{value:cpus}},commands:[{arguments:{seed:values},positionals:[],source:source(id,4)}],result_folders:[{path,display:path,role:'generated',exists:true,source:{path,kind:'directory'},declarations:[{flag:'output-dir',value:path,status:'literal',role:'generated',command_index:index,source:source(id,4)}]}]});
 const left=make('a.sh',['1'],'8','results/a'),right=make('b.sh',['2'],'16','results/b');
 const before=JSON.stringify([left,right]);
 const diff=comparison.compare(left,0,right,0);

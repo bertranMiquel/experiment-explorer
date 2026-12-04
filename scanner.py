@@ -107,6 +107,7 @@ class Limits:
     artifact_depth: int = 7
     artifact_seconds: float = 4.0
     artifact_bytes: int = 512_000
+    output_path_checks: int = 600
     total_seconds: float = 25.0
 
 
@@ -209,7 +210,48 @@ def expand(text, env):
     return Value([result], False, list(dict.fromkeys(notes)))
 
 
-def tokenize(text, env, details=False):
+def shell_command_prefix(text):
+    """Keep the first shell command, excluding unquoted control/redirection syntax.
+
+    This is lexical only: substitutions remain unevaluated, and quoted '&' or
+    '>' characters remain ordinary argument text. In particular, a background
+    operator must never become another value of the preceding Python option.
+    """
+    quote, nested, index = None, [], 0
+    while index < len(text):
+        character = text[index]
+        if character == '\\' and quote != "'":
+            index += 2
+            continue
+        if quote:
+            if character == quote:
+                quote = None
+            index += 1
+            continue
+        if character in "\"'`":
+            quote = character
+        elif text[index:index+2] in {'${', '$('}:
+            nested.append('}' if text[index+1] == '{' else ')')
+            index += 1
+        elif nested and character == nested[-1]:
+            nested.pop()
+        elif not nested and character in '&|<>':
+            prefix = text[:index]
+            if character in '<>':
+                # The descriptor in `2>file` belongs to the shell, not Python.
+                prefix = re.sub(r'(?<!\S)\d+$', '', prefix)
+            return prefix.rstrip()
+        index += 1
+    return text
+
+
+def shell_boundary(token):
+    return bool(re.fullmatch(r'[;&|<>]+|\d*[<>]&?\d*', token))
+
+
+def tokenize(text, env, details=False, command=False):
+    if command:
+        text = shell_command_prefix(text)
     tokens, literals = words(text)
     if tokens == [] and literals and literals[0].startswith('Unsupported'):
         return ([], literals, []) if details else ([], literals)
@@ -250,8 +292,6 @@ def logical_lines(text):
 def parse_arguments(tokens):
     arguments, positionals, current = {}, [], None
     for token in tokens:
-        if token in {'||', '&&', ';', '|', '>', '2>'} or token.startswith('||'):
-            break
         if token.startswith('--'):
             key, sep, value = token[2:].partition('=')
             current = key
@@ -269,8 +309,6 @@ def argument_items(tokens):
     """Retain option occurrence/order for parameter previews (including repeats)."""
     items, counts, current = [], {}, None
     for token in tokens:
-        if token in {'||', '&&', ';', '|', '>', '2>'} or token.startswith('||'):
-            break
         if token.startswith('--'):
             name, sep, value = token[2:].partition('=')
             occurrence = counts.get(name, 0)
@@ -286,8 +324,6 @@ def argument_items(tokens):
 def argument_evidence(tokens, token_notes):
     result, current = {}, None
     for token, notes in zip(tokens, token_notes):
-        if token in {'||', '&&', ';', '|', '>', '2>'}:
-            break
         if token.startswith('--'):
             current = token[2:].partition('=')[0]
             result.setdefault(current, [])
@@ -338,7 +374,7 @@ def shell_wrapper(root, path, segment, env, exported, cwd, line, conditional, li
     dirname = r'\$\(\s*dirname\s+(?:"?\$\{BASH_SOURCE\[0\]\}"?|"?\$0"?)\s*\)'
     directory_marker = '__EXPLORER_WRAPPER_DIRECTORY__'
     rewritten = re.sub(dirname, directory_marker, segment)
-    tokens, notes = tokenize(rewritten, env)
+    tokens, notes = tokenize(rewritten, env, command=True)
     tokens = [token.replace(directory_marker, str(path.parent)) for token in tokens]
     index = int(bool(tokens and tokens[0] == 'exec'))
     if index >= len(tokens) or tokens[index].rsplit('/', 1)[-1] != 'bash':
@@ -509,7 +545,9 @@ def parse_shell(root, path, limits=None, inherited_env=None, inherited_cwd='.', 
         # Inspect commands after inline control separators, without evaluating them.
         segments = re.split(r';\s*(?:then\s+|else\s+)?|\bthen\s+|\belse\s+', statement)
         for segment in segments:
-            tokens, notes, token_notes = tokenize(segment, env, details=True)
+            tokens, notes, token_notes = tokenize(segment, env, details=True, command=True)
+            if shell_command_prefix(segment) != segment:
+                notes.append('Shell control/redirection syntax excluded from Python arguments; subsequent commands on this segment are not followed')
             parsed = python_command(tokens)
             if not parsed:
                 wrapper_cwd = run['job'].get('chdir', {}).get('value') if cwd == '.' else cwd
@@ -1001,8 +1039,12 @@ def discover(root, limits):
     return sorted(files), {'entries': entries, 'warnings': warnings, 'excluded': sorted(SKIP), 'max_depth': 5}
 
 
-def concrete_root(root, declaration, cwd='.'):
+def concrete_root(root, declaration, cwd='.', verify_containment=True, allow_prefix=True):
     value = declaration
+    if shell_boundary(value.strip()):
+        return None
+    if not allow_prefix and any(character in value + cwd for character in '$`~*?[]{}'):
+        return None
     if any(c in value for c in '$`~'):
         # Prefix can still provide a possible relationship, never an exact attribution.
         prefix = re.split(r'[$`~]', value, maxsplit=1)[0].rstrip('/')
@@ -1010,7 +1052,13 @@ def concrete_root(root, declaration, cwd='.'):
     if not value or '${' in cwd:
         return None
     path = Path(os.path.normpath(str(root / cwd / value)))
-    return path if inside(root, path) else None
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return None
+    # Metadata-only consumers use the already verified directory allowlist.
+    # Resolving symlinks here would issue uncapped repeated filesystem checks.
+    return path if not verify_containment or inside(root, path) else None
 
 
 def log_pattern(value, job_name):
@@ -1064,6 +1112,27 @@ def explicit_provenance(path, root, run_ids, allowance):
 def index_artifacts(root, runs, limits, focus=None):
     declarations, scan_roots, warnings = [], [], []
     root_priorities = {}
+    started = time.monotonic()
+    output_directory_cache, verified_output_directories = {}, set()
+    output_checks_capped = False
+
+    def output_directory_exists(path):
+        """Bounded metadata checks, independent of artifact traversal/sample caps."""
+        nonlocal output_checks_capped
+        if path in output_directory_cache:
+            return output_directory_cache[path]
+        if (len(output_directory_cache) >= limits.output_path_checks or
+                time.monotonic()-started > limits.artifact_seconds):
+            output_checks_capped = True
+            return False
+        try:
+            exists = inside(root, path) and path.is_dir()
+        except OSError:
+            exists = False
+        output_directory_cache[path] = exists
+        if exists:
+            verified_output_directories.add(path)
+        return exists
 
     def add_scan_root(path, priority):
         if path not in root_priorities:
@@ -1076,17 +1145,21 @@ def index_artifacts(root, runs, limits, focus=None):
     prioritized = sorted(runs, key=lambda run: run['id'] != focus) if focus else runs
     for run in prioritized:
         for output in run['outputs']:
-            path = concrete_root(root, output['value'], output['cwd'])
+            path = concrete_root(root, output['value'], output['cwd'], verify_containment=False)
             if path:
                 declarations.append((run['id'], 'result', path, output['value'], output))
+                exact = concrete_root(root, output['value'], output['cwd'],
+                                      verify_containment=False, allow_prefix=False)
+                destination = exact.parent if exact is not None and is_file_output(output) else exact
+                destination_exists = destination is not None and output_directory_exists(destination)
                 if any(part in {'dataset', 'data', 'checkpoint', 'checkpoints', 'lightning_logs', 'wandb'} for part in path.relative_to(root).parts):
                     warnings.append('Declared path indexed without traversal: ' + output['value'])
-                elif path.exists():
-                    add_scan_root(path, 0 if output_role(output) == 'generated' else 1)
-                elif is_file_output(output) and path.parent.is_dir():
+                elif destination_exists and not is_file_output(output):
+                    add_scan_root(destination, 0 if output_role(output) == 'generated' else 1)
+                elif destination_exists:
                     # A missing named output can still have an existing destination
                     # folder. Other records there remain unassigned without evidence.
-                    add_scan_root(path.parent, 0)
+                    add_scan_root(destination, 0)
         for log in run['logs']:
             value = log['value']
             directory = concrete_root(root, str(Path(value).parent), run['job'].get('chdir', {}).get('value', '.'))
@@ -1106,7 +1179,7 @@ def index_artifacts(root, runs, limits, focus=None):
     directory_roots = {path for path, _, _ in queue}
     initial_files = [path for path in scan_roots if path.is_file()]
     seen_dirs, seen_files, artifacts = set(), set(), []
-    entries, read_bytes, started, capped = 0, 0, time.monotonic(), False
+    entries, read_bytes, capped = 0, 0, False
     root_files, root_entries = {}, {}
 
     def add(path):
@@ -1191,12 +1264,16 @@ def index_artifacts(root, runs, limits, focus=None):
                         root_files[origin] = root_files.get(origin, 0) + len(artifacts)-before
         except OSError as error:
             warnings.append('Cannot read artifact directory %s: %s' % (directory.name, type(error).__name__))
+    if output_checks_capped:
+        warnings.insert(0, 'Output folder verification bounded by metadata-check or artifact-time cap; unverified destinations are omitted from generated folder shortcuts. Declared paths remain available in launcher details.')
     return artifacts, {'entries': entries, 'directories': len(seen_dirs), 'files': len(artifacts),
-        'metadata_bytes': read_bytes, 'truncated': capped,
+        'metadata_bytes': read_bytes, 'truncated': capped or output_checks_capped,
+        'output_directory_checks': len(output_directory_cache),
+        'output_directory_checks_truncated': output_checks_capped,
         'focus': focus,
         'warnings': list(dict.fromkeys(warnings))[:30],
         'note': 'Bounded sample, prioritized by generated output destinations before reference paths and logs. No datasets, checkpoint trees, binary payloads or log bodies are read. Small JSON metadata only.',
-        'directory_paths': sorted(path.relative_to(root).as_posix() for path in seen_dirs | directory_roots),
+        'directory_paths': sorted(path.relative_to(root).as_posix() for path in seen_dirs | directory_roots | verified_output_directories),
         'roots': [str(path.relative_to(root)) for path in scan_roots]}
 
 
@@ -1237,7 +1314,12 @@ def log_folder_summary(root, run, known_directories=()):
 
 
 def result_folder_summary(root, run, artifacts, known_directories=()):
-    """Summarize bounded evidence by directory; never promote a file's provenance."""
+    """Report verified directories only; keep unavailable declarations in run.outputs.
+
+    Directory evidence comes from bounded metadata checks or existing artifact
+    records. The summary performs no additional filesystem reads, and a file's
+    provenance is never promoted to the entire folder.
+    """
     known = set(known_directories)
     folders = {}
 
@@ -1251,7 +1333,8 @@ def result_folder_summary(root, run, artifacts, known_directories=()):
         return folders[key]
 
     for declaration in run['outputs']:
-        path = concrete_root(root, declaration['value'], declaration.get('cwd', '.'))
+        path = concrete_root(root, declaration['value'], declaration.get('cwd', '.'),
+                             verify_containment=False, allow_prefix=False)
         file_shaped = is_file_output(declaration)
         # A declared output may be a file; report its containing directory.
         if path is not None and file_shaped:
@@ -1278,7 +1361,7 @@ def result_folder_summary(root, run, artifacts, known_directories=()):
             continue
         path = root / artifact['path']
         candidates = [folder for folder in folders.values() if folder['path'] is not None and
-                      path.is_relative_to(root / folder['path'])]
+                      path != root / folder['path'] and path.is_relative_to(root / folder['path'])]
         folder = max(candidates, key=lambda folder: len(Path(folder['path']).parts)) if candidates else row(path.parent)
         folder['sampled_results'] += 1
         folder['explicit_records'] += int(match['status'] == 'linked')
@@ -1291,6 +1374,7 @@ def result_folder_summary(root, run, artifacts, known_directories=()):
             folder['role'] = 'evidence'
         if folder['path'] is not None and folder['path'] in known:
             folder['source'] = {'path': folder['path'], 'kind': 'directory'}
+            folder['exists'] = True
         if folder['sampled_results']:
             folder['reason'] = 'Sampled results have evidence for this run. Directory membership does not identify the producer of the whole folder.'
             if folder['explicit_records']:
@@ -1311,7 +1395,8 @@ def result_folder_summary(root, run, artifacts, known_directories=()):
             folder['reason'] += ' Containing directory inferred from a file-output argument.'
         if folder['path'] is None:
             folder['reason'] += ' Directory could not be resolved inside the repository.'
-    return sorted(folders.values(), key=lambda folder: folder['display'])
+    return sorted((folder for folder in folders.values() if folder.get('exists')),
+                  key=lambda folder: folder['display'])
 
 
 def unassigned_result_folder_summary(artifacts):
@@ -1322,6 +1407,7 @@ def unassigned_result_folder_summary(artifacts):
         parent = Path(artifact['path']).parent.as_posix()
         folder = folders.setdefault(parent, {'path': parent, 'display': parent,
             'sampled_results': 0, 'association': 'unassigned',
+            'exists': True,
             'source': {'path': parent, 'kind': 'directory'}})
         folder['sampled_results'] += 1
     return sorted(folders.values(), key=lambda folder: folder['path'])

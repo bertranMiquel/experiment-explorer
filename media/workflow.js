@@ -44,14 +44,18 @@
     list(runs).forEach((run, index) => {
       const runId = text(run.id) || 'row:' + index;
       for (const folder of list(run.result_folders)) {
+        if (!folder || folder.role === 'log' || folder.kind === 'log') continue;
         const role = folder.role || 'generated';
         if ((role === 'reference') !== referencesOnly) continue;
         const path = typeof folder.path === 'string' ? folder.path : null;
+        const verifiedSource = sourceCopy(folder.source);
+        if (folder.exists !== true || !path || /^[&|;<>]+$/.test(path.trim()) ||
+            verifiedSource?.kind !== 'directory' || verifiedSource.path !== path) continue;
         const display = text(folder.display) || path;
         if (!display) continue;
         const key = path !== null ? 'path:' + path : 'display:' + display;
         if (!folders.has(key)) folders.set(key, {
-          path, display, role, source: undefined, declarations: [], sampled_results: 0,
+          path, display, role, exists:true, source: undefined, declarations: [], sampled_results: 0,
           explicit_records: 0, association: 'unassigned',
           declared: new Set(), matched: new Set(), explicit: new Set(), reasons: new Set()
         });
@@ -82,10 +86,7 @@
         const possible = folder.association === 'possible' || count(folder.sampled_results) || count(folder.explicit_records);
         if (possible) target.association = 'possible';
         else if (target.association !== 'possible' && (folder.association === 'declared' || declarations.length)) target.association = 'declared';
-        const source = sourceCopy(folder.source);
-        // A directory must already have been validated by the scanner. Never
-        // manufacture a clickable source from a configured or unresolved path.
-        if (!target.source && source?.kind === 'directory' && path !== null && source.path === path) target.source = source;
+        if (!target.source) target.source = verifiedSource;
         if (typeof folder.reason === 'string' && folder.reason) target.reasons.add(folder.reason);
       }
     });

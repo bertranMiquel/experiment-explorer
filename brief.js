@@ -85,7 +85,7 @@ function build(snapshot,group,{organization,visibility,now}={}) {
   const outputRuns=visibleRuns.map(run=>({...run,result_folders:list(run.result_folders).filter(folder=>
     !['log','reference'].includes(folder?.role) && folder?.kind!=='log')}));
   const folders=workflow.foldersFor(workflow.scopedRuns(group,outputRuns)).filter(folder=>!folder.role || folder.role==='generated');
-  if (!folders.length) lines.push('No generated-output destination was established for the visible scoped invocations. This does not establish that no outputs exist.');
+  if (!folders.length) lines.push('No existing generated-output folder was verified for the visible scoped invocations in this scan. This does not establish that no outputs exist.');
   bounded(folders,limits.folders,'Output folders',folder=>{
     const origins=[...new Set(list(folder.declarations).map(item=>item.origin || 'runfile'))];
     const basis=folder.basis==='fact' ? 'Fact: configured destination' : 'Inferred/candidate destination or possible association';
@@ -93,7 +93,7 @@ function build(snapshot,group,{organization,visibility,now}={}) {
     return '- '+code(folder.display || folder.path)+' — **'+basis+'**'+(origins.length ? '; '+origins.map(md).join(', ') : '')+'. '+md(folder.reason)+
       (evidence ? ' Evidence: '+evidence+'.' : '')+(folder.uncertainty ? ' '+md(folder.uncertainty) : '');
   });
-  lines.push('', 'Folder associations can be shared or conditional. A declared destination or sampled matching record does not establish which job produced the whole folder.');
+  lines.push('', 'Only directories verified to exist during the scan are listed. The snapshot can become stale; rescan after folders change. Folder associations can be shared or conditional. A declared destination or sampled matching record does not establish which job produced the whole folder.');
   section('Observed launcher declarations');
   if (!visibleRuns.length) lines.push('No launchers are visible in this view. Change the visibility view to include the intended launchers.');
   bounded(visibleRuns,limits.launchers,'Launchers',run=>'- '+source(run.source || {path:run.path,line:1})+(run.job?.['job-name']?.value ? ' — job name '+code(run.job['job-name'].value,120) : ''));

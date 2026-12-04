@@ -30,7 +30,7 @@ function fixture(root='/synthetic/launcher-log-shortcuts') {
       logs:[declaration],log_folders:[{path:parent.includes('$') ? null : parent,display:parent,role:'log',
         source:indexed ? {path:parent,kind:'directory'} : null,association:'declared',
         declarations:[declaration],reason:'Configured Slurm log directory; this does not establish job execution.'}],
-      result_folders:[{path:'results/plots',display:'results/plots',role:'generated',
+      result_folders:[{path:'results/plots',display:'results/plots',role:'generated',exists:true,
         source:{path:'results/plots',kind:'directory'},association:'declared',sampled_results:0,explicit_records:0,
         declarations:[{flag:'output-dir',value:'results/plots',role:'generated',status:'literal',
           command_index:commands.length-1,source:own.source}]}],
@@ -134,7 +134,7 @@ check('group details keep folder outputs and original shell/log access above the
   assert.equal(sections(ui).length,1);
   assert.ok(html.indexOf('Generated outputs')<html.indexOf('aria-label="Launchers and logs"'));
   assert.ok(html.indexOf('aria-label="Launchers and logs"')<html.indexOf('Explore the experiment'));
-  assert.ok(html.indexOf('aria-label="Launchers and logs"')<html.indexOf('Parameters ·'));
+  assert.ok(html.indexOf('aria-label="Launchers and logs"')<html.indexOf('data-detail-section="parameters"'));
   assert.match(links(ui),/runfiles\/alpha\.sh/);assert.match(links(ui),/runfiles\/beta\.sh/);
   assert.doesNotMatch(links(ui),/runfiles\/hidden\.sh|logs\/private\/999\.out/);
 });

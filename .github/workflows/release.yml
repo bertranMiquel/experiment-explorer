@@ -9,7 +9,8 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    # Build releases on the same fixed platform used by the checks.
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:

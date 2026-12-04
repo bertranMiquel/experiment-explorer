@@ -104,6 +104,74 @@ python entry.py --output-dir "$OUT"
         self.assertEqual(run['job']['job-name']['value'], 'quoted-name')
         self.assertEqual(run['outputs'][0]['value'], 'results/example')
 
+    def test_shell_background_and_redirections_are_not_python_output_arguments(self):
+        suffixes = (' &', '&', ' 2>&1', ' 2>logs/error.log', '>logs/output.log',
+                    ' &>logs/combined.log', ' | tee logs/job.log', ' && echo finished')
+        for suffix in suffixes:
+            with self.subTest(suffix=suffix):
+                run = self.shell('#SBATCH -J operators\npython entry.py --output-dir results/plots%s\n' % suffix)
+                command = run['commands'][0]
+                self.assertEqual(command['arguments']['output-dir'], ['results/plots'])
+                self.assertEqual(command['argument_items'][0]['values'], ['results/plots'])
+                self.assertEqual([output['value'] for output in run['outputs']], ['results/plots'])
+                self.assertEqual(command['raw'], 'python entry.py --output-dir results/plots' + suffix)
+        quoted = self.shell('#SBATCH -J quoted\npython entry.py --label "&" --output-dir "results/plots&embeddings" &\n')
+        self.assertEqual(quoted['commands'][0]['arguments']['label'], ['&'])
+        self.assertEqual(quoted['outputs'][0]['value'], 'results/plots&embeddings')
+
+    def test_output_folder_shortcuts_require_existing_directories_and_keep_declarations(self):
+        self.write('entry.py', 'raise RuntimeError("never execute")\n')
+        self.write('not-a-folder', 'plain file')
+        (self.root / 'results/existing').mkdir(parents=True)
+        (self.root / 'results/existing-prefix').mkdir()
+        self.write('run.sh', '#SBATCH -J folders\npython entry.py --output-dir results/existing &\n'
+                   'python entry.py --output-dir results/missing\n'
+                   'python entry.py --output-dir not-a-folder\n'
+                   'python entry.py --output-dir "$UNRESOLVED"\n'
+                   'python entry.py --output-dir "results/$DATASET"\n'
+                   'python entry.py --output-dir "results/existing-prefix/$DATASET"\n'
+                   'python entry.py --output-dir "&"\n'
+                   'python entry.py --output-csv tables/not-created.csv\n')
+        snapshot = scan(self.root)
+        run = snapshot['runs'][0]
+        self.assertEqual([folder['path'] for folder in run['result_folders']], ['results/existing'])
+        self.assertTrue(all(folder['exists'] and folder['source']['kind'] == 'directory'
+                            for folder in run['result_folders']))
+        self.assertEqual({output['value'] for output in run['outputs']},
+                         {'results/existing', 'results/missing', 'not-a-folder', '$UNRESOLVED', 'results/$DATASET', 'results/existing-prefix/$DATASET', '&',
+                          'tables/not-created.csv'})
+        (self.root / 'tables').mkdir()
+        restored = scan(self.root)['runs'][0]
+        self.assertEqual({folder['path'] for folder in restored['result_folders']},
+                         {'results/existing', 'tables'})
+        self.assertFalse((self.root / 'tables/not-created.csv').exists())
+
+    def test_output_directory_verification_is_bounded_cached_and_independent_of_sample(self):
+        runs = []
+        for number in range(3):
+            (self.root / ('custom/%s' % number)).mkdir(parents=True)
+            runs.append(self.shell('#SBATCH -J x\npython entry.py --output-dir custom/%s\n'
+                                   'python entry.py --output-dir custom/%s\n' % (number, number),
+                                   'run%s.sh' % number))
+        artifacts, stats = index_artifacts(self.root, runs, Limits(output_path_checks=2, artifact_dirs=0))
+        self.assertEqual(artifacts, [])
+        self.assertEqual(stats['output_directory_checks'], 2)
+        self.assertTrue(stats['output_directory_checks_truncated'])
+        self.assertTrue(any('verification bounded' in warning for warning in stats['warnings']))
+        folders = [folder for run in runs for folder in result_folder_summary(
+            self.root, run, artifacts, stats['directory_paths'])]
+        self.assertEqual({folder['path'] for folder in folders}, {'custom/0', 'custom/1'})
+        with patch.object(Path, 'stat', side_effect=AssertionError('Summary must reuse metadata')), \
+                patch('scanner.os.scandir', side_effect=AssertionError('Summary must not walk')):
+            self.assertEqual(result_folder_summary(self.root, runs[2], artifacts, stats['directory_paths']), [])
+
+    def test_output_directory_symlinks_cannot_escape_repository(self):
+        with tempfile.TemporaryDirectory() as external:
+            (self.root / 'outside').symlink_to(external, target_is_directory=True)
+            run = self.shell('#SBATCH -J x\npython entry.py --output-dir outside\n')
+            artifacts, stats = index_artifacts(self.root, [run], Limits())
+            self.assertEqual(result_folder_summary(self.root, run, artifacts, stats['directory_paths']), [])
+
     def test_shell_wrapper_links_without_execution(self):
         self.write('runfiles/base.sh', '#SBATCH -J base\npython entry.py\n')
         run = self.shell('''#SBATCH -J wrapper
@@ -365,7 +433,7 @@ python entry.py --dataset b --tag x --tag y --normalize
         run = self.shell('#SBATCH -J x\npython a.py --output-dir results/a; python b.py --output-dir results/b\n')
         self.assertEqual([output['command_index'] for output in run['outputs']], [0, 1])
         self.assertEqual([output['source']['line'] for output in run['outputs']], [2, 2])
-        folders = result_folder_summary(self.root, run, [])
+        folders = result_folder_summary(self.root, run, [], ['results/a', 'results/b'])
         self.assertEqual([folder['declarations'][0]['command_index'] for folder in folders], [0, 1])
 
     def test_static_missing_sources_group_and_keep_identity_when_restored(self):
@@ -504,7 +572,7 @@ python missing.py
         self.assertEqual(set(folders),{'results/run','results/run/plots','results/runtime'})
         self.assertTrue(all(folder['sampled_results']==1 for folder in folders.values()))
 
-    def test_result_folders_resolve_cwd_and_show_unindexed_declarations(self):
+    def test_result_folders_resolve_cwd_and_omit_unverified_declarations(self):
         run = self.shell('#SBATCH -J x\ncd sub\npython entry.py --output-dir results/empty\npython entry.py --output-dir "$UNKNOWN"\n')
         folders = result_folder_summary(self.root,run,[],known_directories=['sub/results/empty'])
         concrete = next(folder for folder in folders if folder['path'])
@@ -512,9 +580,9 @@ python missing.py
         self.assertEqual(concrete['sampled_results'],0)
         self.assertIn('does not mean',concrete['reason'])
         self.assertEqual(concrete['source']['kind'],'directory')
-        unresolved = next(folder for folder in folders if not folder['path'])
-        self.assertIsNone(unresolved['source'])
-        self.assertIn('could not be resolved',unresolved['reason'])
+        self.assertTrue(concrete['exists'])
+        self.assertEqual(len(folders), 1)
+        self.assertEqual(run['outputs'][1]['value'], '$UNKNOWN')
 
     def test_result_file_output_is_presented_as_its_folder(self):
         run = self.shell('#SBATCH -J x\npython entry.py --output results/summary.csv\n')
@@ -524,9 +592,11 @@ python missing.py
         self.assertEqual(folders[0]['path'],'results')
         self.assertEqual(folders[0]['sampled_results'],1)
         unindexed = result_folder_summary(self.root,run,[])
-        self.assertEqual(unindexed[0]['path'],'results')
-        self.assertIsNone(unindexed[0]['source'])
-        self.assertIn('inferred',unindexed[0]['reason'])
+        self.assertEqual(unindexed, [])
+        self.assertEqual(run['outputs'][0]['value'], 'results/summary.csv')
+        verified = result_folder_summary(self.root,run,[], ['results'])[0]
+        self.assertTrue(verified['exists'])
+        self.assertIn('inferred', verified['reason'])
 
     def test_generated_destinations_and_references_have_distinct_roles(self):
         run = self.shell('''#SBATCH -J x
@@ -548,7 +618,8 @@ python entry.py --output-root results/generated --results-root results/input --r
             {'path': 'logs/123.out', 'kind': 'log',
              'matches': [{'run': 'run.sh', 'status': 'possible'}]},
         ]
-        folders = {folder['path']: folder for folder in result_folder_summary(self.root, run, artifacts)}
+        folders = {folder['path']: folder for folder in result_folder_summary(
+            self.root, run, artifacts, ['results/generated'])}
         self.assertEqual(folders['results/generated']['role'], 'generated')
         self.assertEqual(folders['results/input']['role'], 'reference')
         self.assertEqual(folders['results/input']['explicit_records'], 1)
@@ -565,17 +636,19 @@ python entry.py --output-root results/generated --results-root results/input --r
         for flag in flags:
             with self.subTest(flag=flag):
                 run = self.shell('#SBATCH -J x\npython entry.py --%s tables/missing.anything\n' % flag)
-                folder = result_folder_summary(self.root, run, [])[0]
+                self.assertEqual(result_folder_summary(self.root, run, []), [])
+                folder = result_folder_summary(self.root, run, [], ['tables'])[0]
                 self.assertEqual(folder['path'], 'tables')
                 self.assertEqual(folder['role'], 'generated')
                 self.assertTrue(folder['declarations'][0]['file_shaped_output'])
-                self.assertIsNone(folder['source'])
+                self.assertTrue(folder['exists'])
+                self.assertEqual(folder['source'], {'path': 'tables', 'kind': 'directory'})
         run = self.shell('#SBATCH -J x\npython entry.py --summary-output tables/summary\n')
-        self.assertEqual(result_folder_summary(self.root, run, [])[0]['path'], 'tables')
+        self.assertEqual(result_folder_summary(self.root, run, [], ['tables'])[0]['path'], 'tables')
         run = self.shell('#SBATCH -J x\npython entry.py --output-dir results/plots.json --output-root results/embeddings.npz\n')
-        artifacts = [{'path': 'results/plots.json', 'kind': 'result',
+        artifacts = [{'path': 'results/plots.json/chart.png', 'kind': 'result',
                       'matches': [{'run': 'run.sh', 'status': 'possible'}]}]
-        folders = result_folder_summary(self.root, run, artifacts)
+        folders = result_folder_summary(self.root, run, artifacts, ['results/embeddings.npz'])
         self.assertEqual({folder['path'] for folder in folders},
                          {'results/plots.json', 'results/embeddings.npz'})
         self.assertTrue(all(not declaration['file_shaped_output'] for folder in folders
@@ -605,7 +678,8 @@ python entry.py --output-root results/generated --results-root results/input --r
         self.assertEqual(stats['metadata_bytes'], 0)
         self.assertEqual(log['matches'][0]['status'], 'possible')
         folders = result_folder_summary(self.root, run, artifacts)
-        self.assertEqual([folder['path'] for folder in folders], ['results/plots'])
+        self.assertEqual(folders, [])
+        self.assertEqual(run['outputs'][0]['value'], 'results/plots')
 
     def test_unassigned_results_are_reported_as_folders_only(self):
         artifacts = [
@@ -673,7 +747,10 @@ class PortableRepositoryExamples(unittest.TestCase):
         for name, (arguments, expected) in examples.items():
             with self.subTest(name=name):
                 run = self.parse(name, '#SBATCH -J outputs\n#SBATCH -o logs/%%j.out\npython entry.py %s\n' % arguments)
-                folders = result_folder_summary(self.root, run, [])
+                for directory in expected:
+                    (self.root / directory).mkdir(parents=True, exist_ok=True)
+                artifacts, stats = index_artifacts(self.root, [run], Limits())
+                folders = result_folder_summary(self.root, run, artifacts, stats['directory_paths'])
                 self.assertEqual({folder['path'] for folder in folders if folder['role'] == 'generated'}, expected)
                 self.assertFalse(any(folder['path'].startswith('logs/') for folder in folders
                                      if folder['path'] is not None))

@@ -21,6 +21,19 @@ let collectionName = '', savedViewName = '', collectionEdits = {}, comparisonCho
 const openComparisons = new Set();
 let coverageChoices = {}, coverageSelection = {}, coverageReferences = [];
 const coverageModels = new Map(), openCoverage = new Set();
+// Native disclosure state stays local to the webview and is bounded across
+// experiments. Keys are independent of parameter values and source-link indices.
+function restoreDisclosures(value) {
+  const contexts=new Map();
+  for (const entry of (Array.isArray(value) ? value : []).slice(-40)) {
+    if (!Array.isArray(entry) || typeof entry[0]!=='string' || entry[0].length>1300 || !Array.isArray(entry[1])) continue;
+    contexts.set(entry[0],new Map(entry[1].slice(-150).filter(pair=>Array.isArray(pair) &&
+      typeof pair[0]==='string' && pair[0].length<=240 && typeof pair[1]==='boolean')));
+  }
+  return contexts;
+}
+let disclosureState=restoreDisclosures(restored.disclosures), renderedDisclosures=[];
+const renderedDisclosureOpen=new Map();
 let pendingCopy = null;
 let relatedContext = {path:'',matches:[]};
 const generatedDescriptions = new Map();
@@ -100,6 +113,47 @@ function renderRelatedUpdate() {
   }
 }
 
+function disclosureContext() { return selected ? 'run:'+selected : selectedGroup ? 'group:'+selectedGroup : ''; }
+function setDisclosure(key,open) {
+  const context=disclosureContext();
+  if (!context) return;
+  const state=disclosureState.get(context) || new Map();
+  state.delete(key); state.set(key,Boolean(open));
+  while (state.size>150) state.delete([...state.keys()].find(value=>value!=='*'));
+  disclosureState.delete(context); disclosureState.set(context,state);
+  while (disclosureState.size>40) disclosureState.delete(disclosureState.keys().next().value);
+}
+function saveWebviewState() {
+  host.setState({root:snapshot.root,selected,selectedGroup,runGroupId,drafts,authorInputs,collectionFilter,tagFilter,
+    disclosures:[...disclosureState].map(([key,state])=>[key,[...state]])});
+}
+function detailSection(key,title,content,{open=true,replaceHeading=false}={}) {
+  // Reuse the standalone renderers without repeating their heading in details.
+  const body=replaceHeading ? content.replace(/<h[23]\b[^>]*>[\s\S]*?<\/h[23]>/,'') : content;
+  return `<details class="detail-section" data-detail-section="${esc(key)}" ${open ? 'open' : ''}><summary>${esc(title)}</summary><div class="detail-section-content">${body}</div></details>`;
+}
+function detailSectionControls() {
+  return '<div class="detail-section-controls" role="group" aria-label="Experiment section controls"><button id="detail-expand-all" class="secondary" data-action="expand-sections">Expand all</button><button id="detail-collapse-all" class="secondary" data-action="collapse-sections">Collapse all</button><span class="note">Section choices are remembered for this experiment.</span></div>';
+}
+function rememberDisclosures(markup) {
+  const context=disclosureContext(), state=disclosureState.get(context), counts=new Map();
+  renderedDisclosures=[]; renderedDisclosureOpen.clear();
+  if (!context) return markup;
+  // Summaries are generated HTML with escaped user text. Tag matching only adds
+  // disclosure attributes; it never interprets or executes repository content.
+  return markup.replace(/<details\b([^>]*)><summary>([\s\S]*?)<\/summary>/g,(_,attributes,summary)=>{
+    const explicit=attributes.match(/\bdata-detail-section="([^"]+)"/)?.[1];
+    const label=summary.replace(/<[^>]*>/g,'').trim().slice(0,160);
+    const ordinal=counts.get(label) || 0; counts.set(label,ordinal+1);
+    const key=explicit || `nested:${label}:${ordinal}`;
+    const initial=/\sopen(?:\s|=|$)/.test(attributes);
+    const open=state?.has(key) ? state.get(key) : state?.has('*') ? state.get('*') : initial;
+    renderedDisclosures.push(key); renderedDisclosureOpen.set(key,open);
+    attributes=attributes.replace(/\sopen(?:=(?:"[^"]*"|'[^']*'|[^\s>]+))?(?=\s|$)/g,'');
+    return `<details${attributes} data-disclosure-key="${esc(key)}" data-disclosure-context="${esc(context)}"${open ? ' open' : ''}><summary>${summary}</summary>`;
+  });
+}
+
 function outputAccess(runs, compact = false) {
   return outputsModel.render(workflowModel.foldersFor(runs), {compact,source,
     registerFolder:folder=>folderLocations.push(folder)-1,
@@ -110,6 +164,24 @@ function launcherLinks(runs,compact=false) {
   return launchLinksModel.render(runs,logIndex,{compact,source,
     registerFolder:folder=>folderLocations.push(folder)-1,
     registerPath:value=>pathLocations.push(value)-1});
+}
+
+function outputDeclarations(runs) {
+  const rows=[], seen=new Set();
+  let capped=false, examined=0;
+  outer: for (const run of runs) for (const declaration of run.outputs || []) {
+    if (++examined>2000) { capped=true; break outer; }
+    const key=JSON.stringify([declaration.flag,declaration.value,declaration.cwd,declaration.origin,
+      declaration.role,declaration.status,declaration.source]);
+    if (seen.has(key)) continue;
+    if (rows.length===100) { capped=true; break outer; }
+    seen.add(key); rows.push(declaration);
+  }
+  if (!rows.length) return '';
+  return `<details data-detail-section="output-declarations"><summary>Declared output paths · source evidence</summary>
+    <p class="note">These expressions describe destinations declared in code, including Python defaults and writer candidates. They do not establish that a folder exists or that results were produced. Verified existing folders are listed under Generated outputs.</p>
+    <table><thead><tr><th>Declared path or expression</th><th>Source and assumptions</th></tr></thead><tbody>${rows.map(item=>`<tr><td><code>${esc(item.value)}</code><br><span class="note">${esc(item.role==='reference' ? 'Referenced input/cache' : 'Generated destination')} · working directory: <code>${esc(item.cwd || '.')}</code></span></td><td>${source(item.source,item.origin==='python-default' ? 'Python default' : item.origin==='python-writer' ? 'Python writer candidate' : 'Launcher argument')}<br><code>${esc(item.flag)}</code>${item.status==='candidate' ? badge('Candidate','inferred') : badge('Extracted declaration','fact')}${notes([item.basis,...(item.notes || [])].filter(Boolean))}</td></tr>`).join('')}</tbody></table>
+    ${capped ? '<p class="note">Showing a bounded selection of up to 100 distinct declarations. Open the source for further destinations.</p>' : ''}</details>`;
 }
 
 function obsoleteNotice(group) {
@@ -314,7 +386,7 @@ function comparisonView(group) {
   const diff=comparisonModel.compare(left,a.command,right,b.command);
   const value=(v,row)=>v===null ? 'Not specified' : Array.isArray(v) ? v.length ? v.join(' · ') : row.field.startsWith('--') ? 'Present flag / no values' : 'None extracted' : String(v);
   const rows=[...diff.arguments.map(row=>({...row,section:'Arguments'})),...diff.resources.map(row=>({...row,section:'Slurm settings'})),...diff.paths.map(row=>({...row,section:'Paths'}))];
-  return `<details class="variant-comparison" data-compare-group="${esc(group.id)}" ${openComparisons.has(group.id) ? 'open' : ''}><summary>Compare two parameter variants</summary><p class="note">Choose exact source invocations. Only changed arguments, Slurm settings and generated-output folders are shown.</p><div class="parameter-grid">${select(0)}${select(1)}</div>
+  return `<details class="variant-comparison" data-detail-section="comparison" data-compare-group="${esc(group.id)}" ${openComparisons.has(group.id) ? 'open' : ''}><summary>Compare two parameter variants</summary><p class="note">Choose exact source invocations. Only changed arguments, Slurm settings and generated-output folders are shown.</p><div class="parameter-grid">${select(0)}${select(1)}</div>
     <p>${source(left.commands[a.command].source,'Left source')} · ${source(right.commands[b.command].source,'Right source')}</p>${rows.length ? `<table><thead><tr><th>Changed field</th><th>Left</th><th>Right</th></tr></thead><tbody>${rows.map(row=>`<tr><td><span class="note">${row.section}</span><br>${esc(row.field)}</td><td>${esc(value(row.left,row))}</td><td>${esc(value(row.right,row))}</td></tr>`).join('')}</tbody></table>` : '<p>The selected invocations have the same extracted arguments, Slurm settings and output folders.</p>'}${notes(diff.warnings)}${group.occurrences.length>refs.length ? '<p class="note">Comparison choices follow visibility and are capped at 2,000 invocations.</p>' : ''}</details>`;
 }
 
@@ -335,7 +407,7 @@ function coverageView(group,members) {
       return `<tr><td>${source(command.source)}<br><code>${esc(run.path)}</code></td><td><code>${esc(JSON.stringify(command.arguments || {}).slice(0,500))}</code></td><td><button class="secondary" data-coverage-use="${index}">Use observed parameters</button></td></tr>`;
     }).join('')}</tbody></table>${pages>1 ? `<div class="toolbar"><button class="secondary" data-coverage-page="-1" ${selection.page===0 ? 'disabled' : ''}>Previous</button><span>Page ${selection.page+1} / ${pages}</span><button class="secondary" data-coverage-page="1" ${selection.page===pages-1 ? 'disabled' : ''}>Next</button></div>` : ''}</section>`;
   }
-  return `<details class="coverage-view" data-coverage-group="${esc(group.id)}" ${openCoverage.has(group.id) ? 'open' : ''}><summary>Explore parameter coverage</summary>${coverageModel.render(model,{esc})}${detail}</details>`;
+  return `<details class="coverage-view" data-detail-section="coverage" data-coverage-group="${esc(group.id)}" ${openCoverage.has(group.id) ? 'open' : ''}><summary>Explore parameter coverage</summary>${coverageModel.render(model,{esc})}${detail}</details>`;
 }
 
 function useCoverageReference(ref) {
@@ -348,7 +420,7 @@ function useCoverageReference(ref) {
     const combo=stage.combinations[preset];
     drafts[`${group.id}:${index}`]={values:JSON.parse(JSON.stringify(combo.values)),positionals:combo.positionals.slice(),order:combo.order.slice(),preset,custom:{},errors:{},page:0};
     workflowSelection='entry'; workflowViewport={zoom:1,x:0,y:0};
-    render(); document.getElementById('parameter-preview')?.scrollIntoView?.({block:'center'}); return;
+    setDisclosure('parameters',true); render(); document.getElementById('parameter-preview')?.scrollIntoView?.({block:'center'}); return;
   }
 }
 
@@ -612,10 +684,10 @@ function groupDetail() {
   stageIndex = Math.min(stageIndex, Math.max(0,group.stages.length-1));
   const stage = group.stages[stageIndex];
   const members = visibilityModel.memberIds(group,runById,visibility).map(id=>runById.get(id));
-  const memberList = `<details><summary>Original source launchers (${members.length}/${group.members.length} in this view)</summary><p>Each launcher keeps its own resources, logs and result evidence. Switch View to Hidden, Archived, or All to restore other launchers.</p>${collectionDropzones()}${organizationStatus ? `<p class="note" role="status">${esc(organizationStatus)}</p>` : ''}
-    <table><thead><tr><th>Launcher / organization</th><th>Resources from source</th><th>This script / all invocations</th></tr></thead><tbody>${members.map(r=>`<tr draggable="true" data-org-drag-kind="run" data-org-drag-id="${esc(r.id)}"><td><button class="link" data-run="${esc(r.id)}">${esc(itemName('run',r))}</button><br><code>${esc(r.path)}</code><br>${source(r.source,'Open shell source')}${visibilityControls('run',r.id)}</td><td>${esc(r.job['cpus-per-task']?.value || '?')} CPUs/task · ${esc(r.job.gres?.value || r.job.gpus?.value || 'GPU unspecified')} · ${esc(r.job.time?.value || 'time unspecified')}</td><td>${group.occurrences ? group.occurrences.filter(ref=>ref.run === r.id).length : r.commands.length} / ${r.commands.length}</td></tr>`).join('')}</tbody></table></details>`;
-  const intro = `${header()}<h2>${esc(itemName('group',group))}</h2>${experimentActions(group)}<p class="source-identity"><code>${esc(group.entry_path || group.label)}</code></p>${behaviorView('group',group)}${outputAccess(workflowModel.scopedRuns(group,members))}${launcherLinks(members)}${metadataView('group',group)}${obsoleteNotice(group)}${visibilityControls('group',group.id)}<p class="note">Organization applies to this script group. A launcher shared with other scripts stays available in their groups. Individual launcher preferences apply across groups.</p><div class="cards"><div class="card"><strong>${group.members.length}</strong>Original Slurm launchers</div><div class="card"><strong>${group.command_count}</strong>Invocations of this script</div><div class="card"><strong>${group.stages.length}</strong>Invocation forms</div></div>
-    <details><summary>Why these launchers are grouped</summary><p>${esc(group.basis)}</p>${notes(group.warnings)}</details>`;
+  const memberList = `<details class="detail-section" data-detail-section="launchers"><summary>Original source launchers (${members.length}/${group.members.length} in this view)</summary><div class="detail-section-content"><p>Each launcher keeps its own resources, logs and result evidence. Switch View to Hidden, Archived, or All to restore other launchers.</p>${collectionDropzones()}${organizationStatus ? `<p class="note" role="status">${esc(organizationStatus)}</p>` : ''}
+    <table><thead><tr><th>Launcher / organization</th><th>Resources from source</th><th>This script / all invocations</th></tr></thead><tbody>${members.map(r=>`<tr draggable="true" data-org-drag-kind="run" data-org-drag-id="${esc(r.id)}"><td><button class="link" data-run="${esc(r.id)}">${esc(itemName('run',r))}</button><br><code>${esc(r.path)}</code><br>${source(r.source,'Open shell source')}${visibilityControls('run',r.id)}</td><td>${esc(r.job['cpus-per-task']?.value || '?')} CPUs/task · ${esc(r.job.gres?.value || r.job.gpus?.value || 'GPU unspecified')} · ${esc(r.job.time?.value || 'time unspecified')}</td><td>${group.occurrences ? group.occurrences.filter(ref=>ref.run === r.id).length : r.commands.length} / ${r.commands.length}</td></tr>`).join('')}</tbody></table></div></details>`;
+  const organizationSection=detailSection('organization','Organization and grouping',`${metadataView('group',group)}${visibilityControls('group',group.id)}<p class="note">Organization applies to this script group. A launcher shared with other scripts stays available in their groups. Individual launcher preferences apply across groups.</p><div class="cards"><div class="card"><strong>${group.members.length}</strong>Original Slurm launchers</div><div class="card"><strong>${group.command_count}</strong>Invocations of this script</div><div class="card"><strong>${group.stages.length}</strong>Invocation forms</div></div><details><summary>Why these launchers are grouped</summary><p>${esc(group.basis)}</p>${notes(group.warnings)}</details>`,{open:false});
+  const intro = `${header()}<h2>${esc(itemName('group',group))}</h2>${experimentActions(group)}<p class="source-identity"><code>${esc(group.entry_path || group.label)}</code></p>${detailSectionControls()}${obsoleteNotice(group)}${detailSection('description','What this script does',behaviorView('group',group))}${detailSection('outputs','Generated outputs',outputAccess(workflowModel.scopedRuns(group,members)),{replaceHeading:true})}${detailSection('links','Launchers and logs',launcherLinks(members),{replaceHeading:true})}${organizationSection}`;
   if (!stage) return intro + '<p class="notice">No resolved Python invocation to parameterize. Inspect the original launcher or delegated shell script below.</p>' + memberList + scanNotes();
   const draft = draftFor(group, stageIndex), combinations = matchingCombinations(stage, draft);
   const allOccurrences = combinations.flatMap(combo=>combo.occurrences);
@@ -626,10 +698,8 @@ function groupDetail() {
   const batch = occurrences.slice(draft.page*pageSize,(draft.page+1)*pageSize);
   const reference = occurrences[0] || allOccurrences[0] || stage.combinations[0].occurrences[0];
   const referenceCommand = runById.get(reference.run).commands[reference.command];
-  return intro + `${group.stages.length > 1 ? `<label>Invocation form <select id="group-stage">${group.stages.map((s,i)=>`<option value="${i}" ${i === stageIndex ? 'selected' : ''}>${esc(s.module ? 'python -m ' : 'python ')}${esc(s.entry)}</option>`).join('')}</select></label><p class="note">These forms call the same Python file. Parameters and shell authoring use the selected form; the list does not establish pipeline order.</p>` : ''}
-    ${coverageView(group,members)}${workflowView(group,members)}${comparisonView(group)}
-    <div class="notice">Edit parameters to explore one Python invocation. Preview changes stay in this view until you explicitly save or apply a generated launcher. Known presets contain combinations actually found in source.</div>
-    <h2>Parameters · <code>${esc(stage.entry)}</code></h2>
+  const parameterContent=`<div class="notice">Edit parameters to explore one Python invocation. Preview changes stay in this view until you explicitly save or apply a generated launcher. Known presets contain combinations actually found in source.</div>
+    <p><code>${esc(stage.entry)}</code></p>
     <label for="preset">Start from an observed combination (${presets.length}/${stage.combinations.length} in this view)</label>
     <div class="filters"><select id="preset"><option value="" ${!presets.some(p=>p.index === draft.preset) ? 'selected' : ''}>Edited parameters / preset outside this view</option>${presets.map(({combo,index})=>`<option value="${index}" ${draft.preset === index ? 'selected' : ''}>${esc(comboLabel(stage,combo))} · ${combo.occurrences.filter(visibleOccurrence).length} source occurrences in view</option>`).join('')}</select><button data-action="reset-parameters">Reset parameters</button></div>
     <p class="note">Presets and source lists respect View. Parameter value choices still describe all scanned source; hiding an item does not erase its values or change an existing draft.</p>
@@ -637,39 +707,42 @@ function groupDetail() {
     ${draft.positionals.length ? `<p class="note">Positional arguments from this preset: <code>${esc(JSON.stringify(draft.positionals))}</code>. Choose another observed preset to change these.</p>` : ''}
     <h3>Python arguments preview ${badge(allOccurrences.length ? 'Observed combination' : 'Custom combination', allOccurrences.length ? 'fact' : 'inferred')}</h3>
     <pre id="parameter-preview">${Object.keys(draft.errors).length ? 'Fix the invalid parameter value to preview the command.' : esc(preview(stage,draft))}</pre>
-    <p class="note">Uses a generic Python command with literal static values. Python environment, Slurm settings and shell setup remain defined in the original launchers. No preview is executed.</p>
-    ${authoringView(group,stage,draft,reference)}
-    <h2>Matching source invocations (${occurrences.length})</h2>
-    ${allOccurrences.length > occurrences.length ? `<p class="notice">${allOccurrences.length-occurrences.length} observed source invocation(s) are outside the current visibility view. Change View or restore the experiment/launcher to list them.</p>` : ''}
+    <p class="note">Uses a generic Python command with literal static values. Python environment, Slurm settings and shell setup remain defined in the original launchers. No preview is executed.</p>`;
+  const matchingContent=`${allOccurrences.length > occurrences.length ? `<p class="notice">${allOccurrences.length-occurrences.length} observed source invocation(s) are outside the current visibility view. Change View or restore the experiment/launcher to list them.</p>` : ''}
     ${occurrences.length ? `<p>These argument combinations and their order occur in the source. Open an original launcher for its logs and results; an observed source invocation does not prove it ran.</p>
     <table><thead><tr><th>Original launcher / evidence</th><th>Logs and results</th></tr></thead><tbody>${batch.map(ref=>{
       const run = runById.get(ref.run), command = run.commands[ref.command];
       const folders=workflowModel.foldersFor(workflowModel.scopedRuns(group,[run]));
-      return `<tr><td>${source(command.source)}<br>${esc(run.job['job-name']?.value || '')}${visibilityControls('run',run.id)}</td><td><button class="link" data-run="${esc(run.id)}">Inspect original run and artifact evidence</button><br>${folders.slice(0,3).map(folderLink).join('<br>') || '<span class="note">No generated-output folder extracted/matched</span>'}${folders.length > 3 ? `<br><span class="note">${folders.length} folders in original run details</span>` : ''}</td></tr>`;
+      return `<tr><td>${source(command.source)}<br>${esc(run.job['job-name']?.value || '')}${visibilityControls('run',run.id)}</td><td><button class="link" data-run="${esc(run.id)}">Inspect original run and artifact evidence</button><br>${folders.slice(0,3).map(folderLink).join('<br>') || '<span class="note">No existing generated-output folder verified</span>'}${folders.length > 3 ? `<br><span class="note">${folders.length} folders in original run details</span>` : ''}</td></tr>`;
     }).join('')}</tbody></table>${pages > 1 ? `<div class="toolbar"><button data-action="group-previous" ${draft.page === 0 ? 'disabled' : ''}>Previous</button><span>Page ${draft.page+1} / ${pages}</span><button data-action="group-next" ${draft.page+1 === pages ? 'disabled' : ''}>Next</button></div>` : ''}` :
-      allOccurrences.length ? '<p class="note">No matching source invocations in the selected visibility view.</p>' : '<p class="notice warn">Custom combination — no matching observed invocation. No resources, logs or results are assigned to this draft.</p>'}
-    ${memberList}<h2>Shared code navigation</h2><p class="note">Reference source from ${esc(reference.run)}. These inferred call-site groups are independent of parameter edits; Python branches are not evaluated. They do not establish the conceptual experiment pipeline or runtime order.</p>
-    ${commandView(referenceCommand,stageIndex,true)}${scanNotes()}`;
+      allOccurrences.length ? '<p class="note">No matching source invocations in the selected visibility view.</p>' : '<p class="notice warn">Custom combination — no matching observed invocation. No resources, logs or results are assigned to this draft.</p>'}`;
+  const invocationForm=group.stages.length > 1 ? detailSection('invocation-form','Python invocation form',`<label>Invocation form <select id="group-stage">${group.stages.map((s,i)=>`<option value="${i}" ${i === stageIndex ? 'selected' : ''}>${esc(s.module ? 'python -m ' : 'python ')}${esc(s.entry)}</option>`).join('')}</select></label><p class="note">These forms call the same Python file. Parameters and shell authoring use the selected form; the list does not establish pipeline order.</p>`,{open:false}) : '';
+  return intro + invocationForm + coverageView(group,members) + detailSection('workflow','Explore the experiment',workflowView(group,members),{replaceHeading:true}) + comparisonView(group)
+    + detailSection('parameters','Parameters',parameterContent)
+    + detailSection('authoring','Create or modify a Slurm launcher',authoringView(group,stage,draft,reference),{open:false,replaceHeading:true})
+    + detailSection('matching',`Matching source invocations (${occurrences.length})`,matchingContent,{open:false}) + memberList
+    + detailSection('source','Shared code navigation',`<p class="note">Reference source from ${esc(reference.run)}. These inferred call-site groups are independent of parameter edits; Python branches are not evaluated. They do not establish the conceptual experiment pipeline or runtime order.</p>${outputDeclarations(workflowModel.scopedRuns(group,members))}${commandView(referenceCommand,stageIndex,true)}`,{open:false}) + scanNotes();
 }
 
 function detail() {
   const run = snapshot.runs.find(r => r.id === selected);
   if (!run) { selected = null; return overview(); }
   const groups = visibilityModel.memberships(run).map(id=>snapshot.groups.find(group=>group.id === id)).filter(Boolean);
-  return `${header()}${groups.length ? `<p>Script groups: ${groups.map(group=>`<button class="link" data-group="${esc(group.id)}">${esc(itemName('group',group))}</button>`).join(' · ')}</p>` : ''}<h2>${esc(itemName('run',run))}</h2><p class="source-identity"><code>${esc(run.path)}</code></p>${behaviorView('run',run,false,runGroupId)}${outputAccess([run])}${launcherLinks([run])}${metadataView('run',run,runGroupId)}<details><summary>Classify this run</summary><span class="collection-chip" draggable="true" data-org-drag-kind="run" data-org-drag-id="${esc(run.id)}">Drag this run onto a collection below</span>${collectionDropzones()}${organizationStatus ? `<p class="note" role="status">${esc(organizationStatus)}</p>` : ''}</details>${obsoleteNotice({obsolete:groups.some(group=>group.obsolete)})}<p>${source(run.source)} ${run.representative ? badge('Representative launcher') : ''}</p>${visibilityControls('run',run.id)}
-    <div class="notice warn">Pipeline cards are inferred groups of static call-site clues. All reachable branches may appear, including operations excluded by this launch’s stage argument. Their order does not establish runtime order or the conceptual experiment pipeline.</div>
-    <div class="split"><section><h2>Slurm settings ${badge('Extracted facts', 'fact')}</h2><table><tbody>
-      ${Object.entries(run.job).map(([key, val])=>`<tr><td><code>${esc(key)}</code></td><td>${esc(val.value)}<br>${source(val.source)}</td></tr>`).join('')}</tbody></table></section>
-    <section><h2>Paths and datasets</h2><p><strong>Launch dataset values / candidates</strong><br>${esc([...new Set(run.commands.flatMap(c=>c.datasets))].join(', ') || 'None extracted')}<br><span class="note">See each launch’s argument evidence for expansion assumptions.</span></p>
-      <p class="note">Generated-output folders and their declaring source are shown in the folder cards above.</p>
+  const organizationSection=detailSection('organization','Organization and visibility',`${metadataView('run',run,runGroupId)}<p><span class="collection-chip" draggable="true" data-org-drag-kind="run" data-org-drag-id="${esc(run.id)}">Drag this run onto a collection below</span></p>${collectionDropzones()}${organizationStatus ? `<p class="note" role="status">${esc(organizationStatus)}</p>` : ''}${visibilityControls('run',run.id)}`,{open:false});
+  const slurmSection=detailSection('slurm','Slurm settings',`${badge('Extracted facts','fact')}<table><tbody>${Object.entries(run.job).map(([key,val])=>`<tr><td><code>${esc(key)}</code></td><td>${esc(val.value)}<br>${source(val.source)}</td></tr>`).join('')}</tbody></table>`,{open:false});
+  const pathsSection=detailSection('paths','Paths and datasets',`<p><strong>Launch dataset values / candidates</strong><br>${esc([...new Set(run.commands.flatMap(c=>c.datasets))].join(', ') || 'None extracted')}<br><span class="note">See each launch’s argument evidence for expansion assumptions.</span></p>
+      <p class="note">Existing generated-output folders and their declaring source are shown in the folder cards above.</p>
+      ${outputDeclarations([run])}
       <p><strong>Log templates</strong></p>${run.logs.map(l=>`<p><code>${esc(l.value)}</code><br><span class="note">${esc(l.basis)}</span> · ${source(l.source)}</p>`).join('')}
-      <p class="note">${esc(run.working_directory_note)}. SBATCH values are literal; shell variables do not expand there.</p></section></div>
-    <details><summary>Shell extraction caveats and variable definitions</summary>${notes(run.warnings)}
+      <p class="note">${esc(run.working_directory_note)}. SBATCH values are literal; shell variables do not expand there.</p>`,{open:false});
+  return `${header()}${groups.length ? `<p>Script groups: ${groups.map(group=>`<button class="link" data-group="${esc(group.id)}">${esc(itemName('group',group))}</button>`).join(' · ')}</p>` : ''}<h2>${esc(itemName('run',run))}</h2><p class="source-identity"><code>${esc(run.path)}</code></p>${detailSectionControls()}${obsoleteNotice({obsolete:groups.some(group=>group.obsolete)})}<p>${source(run.source)} ${run.representative ? badge('Representative launcher') : ''}</p>${detailSection('description','What this script does',behaviorView('run',run,false,runGroupId))}${detailSection('outputs','Generated outputs',outputAccess([run]),{replaceHeading:true})}${detailSection('links','Launchers and logs',launcherLinks([run]),{replaceHeading:true})}${organizationSection}
+    ${slurmSection}${pathsSection}
+    <details class="detail-section" data-detail-section="shell"><summary>Shell extraction caveats and variable definitions</summary><div class="detail-section-content">${notes(run.warnings)}
       ${run.wrappers.map(w=>`<p>Shell wrapper: ${source(w.source)} ${w.target ? ' · '+source(w.target, 'Open delegated launcher') : ''}</p><pre>${esc(w.command)}</pre>`).join('')}
       <table><thead><tr><th>Variable</th><th>Value / candidate</th><th>Evidence</th></tr></thead><tbody>
-      ${run.variables.map(v=>`<tr><td><code>${esc(v.name)}${v.array ? '[]' : ''}</code></td><td><code>${esc(v.values.join(' | '))}</code>${notes(v.notes)}</td><td>${source(v.source)}</td></tr>`).join('')}</tbody></table></details>
-    <h2>Pipeline overview and source details</h2>${run.commands.map((c,i)=>commandView(c,i)).join('') || '<p class="empty">Python launch unresolved. Open the wrapper source above to continue.</p>'}
-    ${artifactsView(run)}${scanNotes()}`;
+      ${run.variables.map(v=>`<tr><td><code>${esc(v.name)}${v.array ? '[]' : ''}</code></td><td><code>${esc(v.values.join(' | '))}</code>${notes(v.notes)}</td><td>${source(v.source)}</td></tr>`).join('')}</tbody></table></div></details>
+    ${detailSection('pipeline','Pipeline overview and source details',`<div class="notice warn">Pipeline cards are inferred groups of static call-site clues. All reachable branches may appear, including operations excluded by this launch’s stage argument. Their order does not establish runtime order or the conceptual experiment pipeline.</div>${run.commands.map((c,i)=>commandView(c,i)).join('') || '<p class="empty">Python launch unresolved. Open the wrapper source above to continue.</p>'}`,{open:false})}
+    ${detailSection('artifacts','Logs and results evidence',artifactsView(run),{open:false,replaceHeading:true})}${scanNotes()}`;
 }
 
 function render() {
@@ -680,8 +753,8 @@ function render() {
   pathLocations = [];
   coverageReferences = []; coverageModels.clear();
   workflowNodes = [];
-  app.innerHTML = selected ? detail() : selectedGroup ? groupDetail() : overview();
-  host.setState({ root:snapshot.root,selected, selectedGroup, runGroupId, drafts, authorInputs,collectionFilter,tagFilter });
+  app.innerHTML = rememberDisclosures(selected ? detail() : selectedGroup ? groupDetail() : overview());
+  saveWebviewState();
 }
 
 function navigate(runId, groupId, contextGroupId) {
@@ -764,6 +837,13 @@ app.addEventListener('click', event => {
   }
   const button = event.target.closest('button');
   if (!button) return;
+  if (button.dataset.action==='expand-sections' || button.dataset.action==='collapse-sections') {
+    const open=button.dataset.action==='expand-sections';
+    const context=disclosureContext();
+    if (context) { disclosureState.set(context,new Map()); setDisclosure('*',open); }
+    render(); document.getElementById(open ? 'detail-expand-all' : 'detail-collapse-all')?.focus?.({preventScroll:true});
+    return;
+  }
   if (organizationClick(button.dataset)) return;
   if (button.dataset.copyPath!==undefined) {
     const value=pathLocations[Number(button.dataset.copyPath)];
@@ -780,7 +860,7 @@ app.addEventListener('click', event => {
     const row=Number(button.dataset.coverageRow),column=Number(button.dataset.coverageColumn);
     if (model && Number.isInteger(row) && Number.isInteger(column) && model.rows[row] && model.columns[column]) {
       coverageSelection[group.id]={row:model.rows[row].key,column:model.columns[column].key,page:0};
-      openCoverage.add(group.id); render();
+      openCoverage.add(group.id); setDisclosure('coverage',true); render();
     }
     return;
   }
@@ -899,14 +979,14 @@ app.addEventListener('change', event => {
   }
   if (event.target.dataset?.compareSide !== undefined) {
     const group=currentGroup();
-    if (group) { const choices=comparisonChoices[group.id] || (comparisonChoices[group.id]=[0,1]); choices[Number(event.target.dataset.compareSide)]=Math.max(0,Number(event.target.value)||0); openComparisons.add(group.id); render(); }
+    if (group) { const choices=comparisonChoices[group.id] || (comparisonChoices[group.id]=[0,1]); choices[Number(event.target.dataset.compareSide)]=Math.max(0,Number(event.target.value)||0); openComparisons.add(group.id); setDisclosure('comparison',true); render(); }
   }
   if (['row','column'].includes(event.target.dataset?.coverageAxis)) {
     const group=currentGroup();
     if (group) {
       const model=coverageModels.get(group.id);
       coverageChoices[group.id]={rowKey:model?.rowKey,columnKey:model?.columnKey,...coverageChoices[group.id],[event.target.dataset.coverageAxis+'Key']:event.target.value};
-      delete coverageSelection[group.id]; openCoverage.add(group.id); render();
+      delete coverageSelection[group.id]; openCoverage.add(group.id); setDisclosure('coverage',true); render();
     }
   }
   if (event.target.id==='collection-filter') { collectionFilter=event.target.value; savedViewId=''; render(); }
@@ -958,6 +1038,13 @@ app.addEventListener('change', event => {
   }
 });
 app.addEventListener('toggle', event => {
+  if (typeof app.contains==='function' && !app.contains(event.target)) return;
+  const key=event.target.dataset?.disclosureKey;
+  if (key && event.target.dataset.disclosureContext===disclosureContext() && renderedDisclosures.includes(key) &&
+      renderedDisclosureOpen.get(key)!==event.target.open) {
+    renderedDisclosureOpen.set(key,event.target.open);
+    setDisclosure(key,event.target.open); saveWebviewState();
+  }
   const id=event.target.dataset?.compareGroup;
   if (id) { if (event.target.open) openComparisons.add(id); else openComparisons.delete(id); }
   const coverageId=event.target.dataset?.coverageGroup;
@@ -968,6 +1055,7 @@ window.addEventListener('message', event => {
   if (message.type === 'snapshot' && message.snapshot) {
     clearAuthorPlan();
     if ((snapshot && snapshot.root!==message.snapshot.root) || (!snapshot && restored.root && restored.root!==message.snapshot.root)) {
+      disclosureState.clear();
       metadataEditor=null; metadataDrafts={}; collectionFilter=''; tagFilter=''; search=''; savedViewId=''; organizationStatus='';
       coverageChoices={}; coverageSelection={}; openCoverage.clear();
       pendingOrganization.clear(); organizationPending=null;

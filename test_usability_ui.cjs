@@ -32,7 +32,7 @@ function fixture(root='/synthetic/usability') {
     const commands=shared ? [foreign(id),actual] : [actual];
     return {id,path:id,source:location(id),experiments:shared ? ['alpha','foreign'] : ['alpha'],experiment:'alpha',
       representative:name==='a',job:{},commands,
-      result_folders:[{path:'results/'+dataset,display:'results/'+dataset,role:'generated',source:{path:'results/'+dataset,kind:'directory'},association:'declared',
+      result_folders:[{path:'results/'+dataset,display:'results/'+dataset,role:'generated',exists:true,source:{path:'results/'+dataset,kind:'directory'},association:'declared',
         sampled_results:0,explicit_records:0,declarations:[{flag:'output-dir',value:'results/'+dataset,role:'generated',status:'literal',command_index:index,source:actual.source}]}],
       outputs:[],logs:[],log_folders:[],warnings:[],wrappers:[],variables:[],working_directory_note:'Repository root'};
   });
@@ -164,17 +164,17 @@ check('selecting a populated cell lists exact launcher lines and differing non-a
   assert.doesNotMatch(html,/9999|hidden.sh|citeseer/);
   const sourceIndex=html.match(/data-source="(\d+)">runfiles\/a.sh:10/)[1];
   ui.click({source:sourceIndex});assert.deepEqual(ui.last('open'),{type:'open',path:'runfiles/a.sh',line:10});
-  assert.match(coverageHTML(ui),/data-coverage-group="alpha" open/);
+  assert.match(coverageHTML(ui),/data-coverage-group="alpha"[^>]*\bopen\b/);
 });
 
 check('changing matrix axes keeps the section open and clears the previous cell selection',()=>{
   const ui=harness();ui.click({group:'alpha'});clickCell(ui,'cora','sage');
   ui.change('', 'seed:0',{coverageAxis:'row'});
-  assert.match(coverageHTML(ui),/data-coverage-group="alpha" open/);
+  assert.match(coverageHTML(ui),/data-coverage-group="alpha"[^>]*\bopen\b/);
   assert.match(coverageHTML(ui),/<option value="seed:0" selected>/);
   assert.equal(selectedHTML(ui),'');
   ui.click({pinGroup:'alpha'});ui.ack();
-  assert.match(coverageHTML(ui),/data-coverage-group="alpha" open/);
+  assert.match(coverageHTML(ui),/data-coverage-group="alpha"[^>]*\bopen\b/);
   assert.match(coverageHTML(ui),/<option value="seed:0" selected>/);
 });
 
@@ -219,7 +219,7 @@ check('switching repositories discards prior matrix axes, selection and expansio
   const next=freeze(fixture('/synthetic/second-repository'));ui.snapshotMessage(next);
   assert.match(ui.app.innerHTML,/synthetic\/second-repository/);
   assert.equal(selectedHTML(ui),'');
-  assert.doesNotMatch(coverageHTML(ui),/data-coverage-group="alpha" open/);
+  assert.doesNotMatch(coverageHTML(ui),/data-coverage-group="alpha"[^>]*\bopen\b/);
   assert.match(coverageHTML(ui),/<option value="dataset:0" selected>/);
 });
 
@@ -227,7 +227,7 @@ check('output folder access remains above coverage, workflow and parameters on e
   const snapshot=freeze(fixture()), before=JSON.stringify(snapshot), ui=harness(snapshot);ui.click({group:'alpha'});
   const html=ui.app.innerHTML, output=html.indexOf('Generated outputs');
   assert.ok(output>=0 && output<html.indexOf('Explore parameter coverage'));
-  assert.ok(output<html.indexOf('Parameters ·'));
+  assert.ok(output<html.indexOf('data-detail-section="parameters"'));
   assert.ok(output<html.indexOf('Why these launchers are grouped'));
   assert.match(html.slice(output,html.indexOf('Explore parameter coverage')),/results\/cora|results\/citeseer/);
   assert.equal(JSON.stringify(snapshot),before);

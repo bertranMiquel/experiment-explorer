@@ -22,7 +22,7 @@ function fixture() {
           {id:'seed:0',name:'seed',occurrence:0,values:[String(seed)]},
           {id:'output-dir:0',name:'output-dir',occurrence:0,values:[output]}],
         argument_evidence:{},datasets:['dataset-'+seed],notes:[],steps:[],code:{calls:[]}}],
-      result_folders:[{path:output.startsWith('$') ? null : output,display:output,role:'generated',
+      result_folders:[{path:output.startsWith('$') ? null : output,display:output,role:'generated',exists:!output.startsWith('$'),
         source:output.startsWith('$') ? undefined : {path:output,kind:'directory'},association:'declared',
         sampled_results:0,explicit_records:0,declarations:[{flag:'output-dir',value:output,
           status:output.startsWith('$') ? 'candidate' : 'literal',role:'generated',command_index:0,source}]}],
@@ -234,7 +234,7 @@ check('draggable launcher rows expose collection drop targets and explain inheri
   assert.match(ui.app.innerHTML,/inherits its experiment.*collections/i);
   assert.match(ui.app.innerHTML,/Move the (?:parent )?experiment to Unfiled/);
   ui.click({run:'runfiles/alpha-one.sh'});
-  assert.match(ui.app.innerHTML,/Classify this run/);
+  assert.match(ui.app.innerHTML,/data-detail-section="organization"/);
   assert.match(ui.app.innerHTML,/data-drop-collection="unfiled"/);
   assert.match(ui.app.innerHTML,/data-org-drag-kind="run" data-org-drag-id="runfiles\/alpha-one\.sh"/);
   const fromRunPage=ui.messages.length;
@@ -352,13 +352,20 @@ check('comparison selectors show exact launcher choices and keep changed results
   assert.match(right,/<option value="1" selected>/);
 });
 
-check('output copy actions preserve literal unresolved paths and announce host acknowledgment',()=>{
+check('unresolved paths remain source declarations rather than generated folder shortcuts',()=>{
   ui.click({action:'overview'});ui.click({group:'group-beta'});
+  assert.doesNotMatch(ui.app.innerHTML,/data-copy-folder=|class="outputs-open"/);
+  assert.match(ui.app.innerHTML,/No existing output folder verified in this scan/);
+  assert.match(ui.app.innerHTML,/Missing, unresolved and outside-workspace destinations are omitted/);
+});
+
+check('verified output folder paths can be copied and announce host acknowledgment',()=>{
+  ui.click({action:'overview'});ui.click({group:'group-alpha'});
   const index=ui.app.innerHTML.match(/data-copy-folder="(\d+)"/)[1];
   ui.click({copyFolder:index});
   const message=ui.last('copyFolder');
-  assert.deepEqual(message,{type:'copyFolder',root:snapshot.root,path:'${OUTPUT_ROOT}/figures'});
-  assert.doesNotMatch(ui.app.innerHTML,/class="outputs-open"/,'unresolved paths never become speculative Open actions');
+  assert.deepEqual(message,{type:'copyFolder',root:snapshot.root,path:'results/alpha/one'});
+  assert.match(ui.app.innerHTML,/class="outputs-open"/);
   ui.send({type:'copied',root:snapshot.root,path:message.path});
   assert.equal(ui.element('output-copy-status').textContent,'Path copied.');
 });

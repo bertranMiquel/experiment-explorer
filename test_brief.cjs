@@ -6,7 +6,7 @@ const source=(path,line=1)=>({path,line});
 const call=(run,line,args={})=>({entry:'src/train.py',entry_source:source('src/train.py'),trace:'src/train.py',
   interpreter:'python3',module:false,source:source(run,line),arguments:args,positionals:[],notes:[],argument_evidence:{},
   raw:'SECRET_SETUP=never-exported python src/train.py'});
-const folder=(path,run,index,line,extra={})=>({path,display:path,role:'generated',association:'declared',
+const folder=(path,run,index,line,extra={})=>({path,display:path,role:'generated',exists:true,source:{path,kind:'directory'},association:'declared',
   declarations:[{flag:'output-dir',value:path,status:'literal',role:'generated',command_index:index,source:source(run,line)}],...extra});
 function fixture() {
   const a='runfiles/a.sh', b='runfiles/b.sh', hidden='runfiles/hidden.sh';
@@ -81,7 +81,7 @@ check('obsolete and empty scopes explain unavailable evidence without inventing 
   assert.match(report,/Obsolete warning/);
   assert.match(report,/0 of 3 launchers; 0 observed invocation declarations/);
   assert.match(report,/No launchers are visible/);
-  assert.match(report,/No generated-output destination was established/);
+  assert.match(report,/No existing generated-output folder was verified/);
   assert.match(report,/conceptual experiment pipeline/);
   assert.doesNotMatch(report,/Trains graph models|training completed|job failed/i);
 });
@@ -90,6 +90,16 @@ check('archived view can deliberately include an archived group without modifyin
   const report=build(initial,initial.groups[0],{visibility:state});
   assert.match(report,/3 of 3 launchers; 3 observed invocation declarations/);
   assert.equal(JSON.stringify(state),before);
+});
+check('unverified, missing and shell-operator destinations never become output folder reports',()=>{
+  const invalid=fixture();
+  invalid.runs[0].result_folders=[folder('results/missing','runfiles/a.sh',0,8,{exists:false}),
+    folder('&','runfiles/a.sh',0,8),folder('results/unverified','runfiles/a.sh',0,8,{exists:undefined})];
+  invalid.runs[1].result_folders=[];
+  const report=build(invalid,invalid.groups[0],{visibility:preferences});
+  assert.match(report,/No existing generated-output folder was verified/);
+  assert.doesNotMatch(report,/results\/missing|results\/unverified|`&`/);
+  assert.match(report,/Only directories verified to exist during the scan are listed/);
 });
 check('repeated flags retain distinct occurrence numbers and older snapshots remain supported',()=>{
   const older=fixture(); delete older.groups[0].occurrences;

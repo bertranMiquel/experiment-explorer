@@ -35,11 +35,13 @@ If a section is hidden, use **Experiments: Show current experiments**, **Experim
 
 The details view extracts job names, SBATCH resources, Python commands, arguments, dataset declarations, output destinations and stdout/stderr templates. It resolves simple shell variables and arrays, with warnings for unresolved values.
 
+Click any section heading to collapse or expand it. **Collapse all** and **Expand all** control the current experiment or launcher view, and your choices are remembered as you switch experiments and update parameters within the editor panel. Generated outputs and launcher/log shortcuts start expanded near the top.
+
 The interactive workflow view supports dragging, panning and cursor-centered zoom. Source links take you to operations such as loading data, preprocessing, training, evaluation and writing results. Edges reflect bounded static source evidence; descriptions are labelled according to their source or inference.
 
 **A Python call graph does not necessarily represent the conceptual experiment pipeline or runtime order.** Branches, dynamic dispatch and omitted code can change what actually happens. Use the visualization as source navigation and inspect its evidence.
 
-**Generated outputs** emphasizes output **folders**, such as directories for plots, embeddings or reports. Destinations come from launcher output arguments and, when missing there, supported Python defaults or writer expressions. A declared path shows an intended destination; it does not prove a job ran or produced its current contents.
+**Generated outputs** lists verified existing output **folders** inside the workspace, such as directories for plots, embeddings or reports. Destinations come from launcher output arguments and, when missing there, supported Python defaults or writer expressions. Missing, unresolved, external or unchecked paths remain source declarations rather than folder shortcuts. Existence is checked during the bounded scan and checked again when opening a folder. An existing destination does not prove a job ran or produced its current contents.
 
 **Launchers and logs**, immediately below outputs, provides **Open .sh**, clickable indexed logs, **Show in Explorer**, and log-folder open/copy shortcuts. Declared stdout/stderr templates remain distinct from existing log files. A filename or template match is labelled **Possible match**; stronger links retain their evidence rather than assigning results by resemblance alone.
 

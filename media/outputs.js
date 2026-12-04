@@ -35,21 +35,23 @@
     for (const raw of list(folders)) {
       if (!raw || raw.role === 'reference' || raw.role === 'log' || raw.kind === 'log') continue;
       const path = text(raw.path) || null;
+      const verifiedSource = sourceCopy(raw.source);
+      // Declared paths remain code facts in the launcher details. Folder cards
+      // are reserved for directories whose existence the scanner verified.
+      if (raw.exists !== true || path === null || /^[&|;<>]+$/.test(path.trim()) ||
+          verifiedSource?.kind !== 'directory' || verifiedSource.path !== path) continue;
       const display = text(raw.display) || path;
       if (!display) continue;
       const key = path === null ? 'text:' + display : 'path:' + path;
       if (!unique.has(key)) {
         if (unique.size === maxFolders) { skipped++; continue; }
-        unique.set(key, {path, display, copy_path:path || display, declarations:[],
+        unique.set(key, {path, display, exists:true, copy_path:path, declarations:[],
           source:undefined, sampled_results:0, explicit_records:0, declared_runs:0,
           matched_runs:0, explicit_runs:0, association:'unassigned', reason:'', uncertainty:'',
           reasons:[], role:raw.role || 'generated'});
       }
       const folder = unique.get(key);
-      const source = sourceCopy(raw.source);
-      // Only scanner-indexed directories receive a navigation action. A
-      // configured path or unresolved shell expression is text, not a link.
-      if (!folder.source && source?.kind === 'directory' && path !== null && source.path === path) folder.source = source;
+      if (!folder.source) folder.source = verifiedSource;
       for (const field of ['sampled_results','explicit_records','declared_runs','matched_runs','explicit_runs']) {
         folder[field] = Math.max(folder[field], count(raw[field]));
       }
@@ -141,7 +143,7 @@
         ${evidence ? `<ul class="outputs-source-list">${evidence}</ul>` : '<p>No declaring source was established.</p>'}
         ${counts.length ? `<p class="outputs-counts">${esc(counts.join(' · '))}</p>` : ''}
         ${details.size ? `<ul class="outputs-assumptions">${[...details].slice(0, 12).map(detail=>`<li>${esc(detail)}</li>`).join('')}</ul>` : ''}
-        <p class="outputs-bounded">Scanning is bounded. “Not indexed” does not mean missing or empty, and a declared destination does not prove that a job produced results.</p>
+        <p class="outputs-bounded">This directory existed when scanned. Result sampling is bounded, and a declared destination does not prove that a job produced results. Rescan after folders change.</p>
       </details>`;
     };
     const renderRow = folder => {
@@ -158,7 +160,7 @@
           ${indexed && index !== null ? `<button class="outputs-open" data-folder="${index}" aria-label="Open folder ${esc(folder.display)}">Open folder</button>` : ''}
           ${index !== null ? `<button class="secondary outputs-copy" data-copy-folder="${index}" aria-label="Copy path ${esc(folder.display)}">Copy path</button>` : ''}
         </div></div>
-        <div class="outputs-folder-status"><span class="outputs-status ${indexed ? 'outputs-indexed' : 'outputs-not-indexed'}">${indexed ? 'Indexed folder' : 'Not indexed'}</span>
+        <div class="outputs-folder-status"><span class="outputs-status outputs-indexed">Existing folder</span>
           ${origins.map(origin=>`<span class="outputs-origin">${esc(originLabels[origin])}</span>`).join('')}
           <span class="outputs-association">${esc(associationFor(folder))}</span>
         </div>
@@ -169,7 +171,7 @@
     const inspected = rows.length ? '' : sourceButton(options.inspectSource, 'Inspect script');
     return `<section class="outputs-section${compact ? ' outputs-compact' : ''}" aria-label="Generated outputs">
       <div class="outputs-section-heading"><h3>${esc(text(options.title) || 'Generated outputs')}</h3>${rows.length ? `<span class="outputs-total">${rows.length}${skipped ? '+' : ''} folder${rows.length === 1 && !skipped ? '' : 's'}</span>` : ''}</div>
-      ${rows.length ? rows.slice(0, limit).map(renderRow).join('') : `<div class="outputs-empty"><p>No output destination found.</p><p class="note">Check the launcher or Python source for a dynamically constructed destination.${inspected ? ` ${inspected}` : ''}</p></div>`}
+      ${rows.length ? rows.slice(0, limit).map(renderRow).join('') : `<div class="outputs-empty"><p>No existing output folder verified in this scan.</p><p class="note">Missing, unresolved and outside-workspace destinations are omitted. Declared paths remain in the launcher and Python source. Rescan after outputs are created; bounded scanning may omit other folders.${inspected ? ` ${inspected}` : ''}</p></div>`}
       ${rows.length > limit ? `<details class="outputs-more"><summary>${rows.length - limit} more output folder${rows.length - limit === 1 ? '' : 's'}</summary><div class="outputs-more-list">${rows.slice(limit).map(renderRow).join('')}</div></details>` : ''}
       ${skipped ? `<p class="outputs-cap">Showing the first ${maxFolders} unique folders. Additional destination rows were omitted to keep this view responsive.</p>` : ''}
     </section>`;

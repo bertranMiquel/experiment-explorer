@@ -582,23 +582,28 @@ function activate(context) {
           } catch (error) { if (snapshot?.root===rootPath) vscode.window.showErrorMessage('Cannot reveal launcher or log: '+error.message); }
         }
         if (message.type === 'revealFolder' && message.root === snapshot?.root && allowedDirectories.has(message.path)) {
+          const current = snapshot;
           try {
-            const target = await fs.promises.realpath(path.resolve(snapshot.root,message.path));
-            const root = await fs.promises.realpath(snapshot.root);
+            const [target,root] = await Promise.all([
+              fs.promises.realpath(path.resolve(current.root,message.path)), fs.promises.realpath(current.root)
+            ]);
             const relative = path.relative(root,target);
-            if (relative === '..' || relative.startsWith('..'+path.sep) || path.isAbsolute(relative)) return;
+            if (relative === '..' || relative.startsWith('..'+path.sep) || path.isAbsolute(relative) || snapshot !== current || !allowedDirectories.has(message.path)) return;
             if (!(await fs.promises.stat(target)).isDirectory()) return;
+            if (snapshot !== current || !allowedDirectories.has(message.path)) return;
             await vscode.commands.executeCommand('revealInExplorer',vscode.Uri.file(target));
-          } catch (error) { vscode.window.showErrorMessage(`Cannot reveal output folder: ${error.message}`); }
+          } catch (error) { if (snapshot === current) vscode.window.showErrorMessage(`Cannot reveal folder: ${error.message}`); }
         }
         if (message.type === 'copyFolder' && message.root === snapshot?.root && typeof message.path === 'string') {
           const known = snapshot.runs.some(run=>(run.result_folders || []).some(folder=>
+            folder.exists === true && folder.source?.kind === 'directory' && folder.source.path === folder.path &&
             [folder.path,folder.display,folder.copy_path].some(value=>typeof value === 'string' && value === message.path)));
           if (known) {
+            const root = snapshot.root;
             try {
               await vscode.env.clipboard.writeText(message.path);
-              post('copied',{root:snapshot.root,path:message.path});
-            } catch (error) { post('error',{message:`Cannot copy output folder: ${error.message}`}); }
+              if (snapshot?.root === root) post('copied',{root,path:message.path});
+            } catch (error) { post('error',{root,message:`Cannot copy output folder: ${error.message}`}); }
           }
         }
         if (message.type === 'open' && snapshot && typeof message.path === 'string') {

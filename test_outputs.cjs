@@ -7,8 +7,9 @@ const escape = value => String(value).replace(/[&<>"']/g, character => ({
   '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'
 }[character]));
 function folder(overrides={}) {
-  return {path:'results/plots', display:'results/plots', role:'generated',
-    source:{path:'results/plots',kind:'directory'}, association:'declared', sampled_results:0,
+  const path=overrides.path === undefined ? 'results/plots' : overrides.path;
+  return {path, display:path, role:'generated', exists:true,
+    source:path === null ? undefined : {path,kind:'directory'}, association:'declared', sampled_results:0,
     declarations:[{flag:'output-dir',value:'results/plots',status:'literal',source:{path:'runfiles/plot.sh',line:8}}],
     declared_runs:1,...overrides};
 }
@@ -28,36 +29,36 @@ function deepFreeze(value) {
   return value;
 }
 
-test('indexed destinations show a clear folder action, short name and secondary full path',()=>{
+test('verified existing destinations show a clear folder action, short name and secondary full path',()=>{
   const {html,registered} = render([folder()]);
   assert.match(html,/outputs-folder-name[^>]*>[\s\S]*?plots<\/h4>/);
   assert.match(html,/outputs-folder-path">results\/plots<\/code>/);
   assert.match(html,/data-folder="0"[^>]*>Open folder<\/button>/);
   assert.match(html,/data-copy-folder="0"[^>]*>Copy path<\/button>/);
-  assert.match(html,/Indexed folder/);
+  assert.match(html,/Existing folder/);
   assert.match(html,/Configured destination/);
   assert.equal(registered[0].copy_path,'results/plots');
 });
 
-test('unresolved destination text can be copied but never opened',()=>{
+test('unresolved destination text is never presented as an existing output folder',()=>{
   const {html,registered} = render([folder({path:null,display:'${OUTPUT_ROOT}/plots',source:undefined,
     declarations:[{flag:'output-dir',value:'${OUTPUT_ROOT}/plots',status:'candidate'}]})]);
   assert.doesNotMatch(html,/data-folder=/);
-  assert.match(html,/data-copy-folder="0"/);
-  assert.equal(registered[0].copy_path,'${OUTPUT_ROOT}/plots');
-  assert.match(html,/Not indexed/);
-  assert.match(html,/Candidate destination/);
-  assert.match(html,/contains unresolved text/);
-  assert.doesNotMatch(html,/folder is missing|folder is empty/i);
+  assert.doesNotMatch(html,/data-copy-folder=|\$\{OUTPUT_ROOT\}/);
+  assert.deepEqual(registered,[]);
+  assert.match(html,/No existing output folder verified/);
+  assert.match(html,/Declared paths remain/);
 });
 
-test('unindexed and mismatching sources never receive speculative folder navigation',()=>{
+test('unverified, missing and mismatching sources are omitted from generated folder cards',()=>{
   for (const source of [undefined,{path:'results/plots'},{path:'results/another',kind:'directory'}]) {
     const {html,registered}=render([folder({source})]);
-    assert.doesNotMatch(html,/data-folder=/);
-    assert.match(html,/Not indexed/);
-    assert.equal(registered[0].source,undefined);
+    assert.doesNotMatch(html,/data-folder=|outputs-folder-path/);
+    assert.match(html,/No existing output folder verified/);
+    assert.deepEqual(registered,[]);
   }
+  for (const exists of [undefined,false,'true']) assert.deepEqual(render([folder({exists})]).registered,[]);
+  for (const path of ['&','&&','||',';','>','<&']) assert.deepEqual(render([folder({path})]).registered,[]);
 });
 
 test('mixed Python origins preserve clickable evidence and runtime qualifications in an expander',()=>{
@@ -104,7 +105,7 @@ test('reference paths and log-role rows never appear as generated outputs',()=>{
 });
 
 test('compact cards foreground one folder and keep remaining folders behind native disclosure',()=>{
-  const folders=Array.from({length:3},(_,index)=>folder({path:'results/plot'+index,display:'results/plot'+index,source:undefined}));
+  const folders=Array.from({length:3},(_,index)=>folder({path:'results/plot'+index}));
   const {html}=render(folders,{compact:true});
   assert.match(html,/outputs-compact/);
   assert.match(html,/2 more output folders/);
@@ -115,7 +116,7 @@ test('compact cards foreground one folder and keep remaining folders behind nati
 });
 
 test('full details show four destinations before disclosing remaining folders',()=>{
-  const folders=Array.from({length:6},(_,index)=>folder({path:'results/plot'+index,display:'results/plot'+index,source:undefined}));
+  const folders=Array.from({length:6},(_,index)=>folder({path:'results/plot'+index}));
   const {html}=render(folders);
   assert.match(html,/2 more output folders/);
   const disclosure=html.indexOf('<details class="outputs-more">');
@@ -125,8 +126,9 @@ test('full details show four destinations before disclosing remaining folders',(
 
 test('empty sections explain destination uncertainty and offer source inspection when available',()=>{
   const {html,sources}=render([],{inspectSource:{path:'scripts/experiment.py',line:1}});
-  assert.match(html,/No output destination found/);
-  assert.match(html,/dynamically constructed destination/);
+  assert.match(html,/No existing output folder verified/);
+  assert.match(html,/Missing, unresolved and outside-workspace destinations are omitted/);
+  assert.match(html,/Rescan after outputs are created/);
   assert.match(html,/>Inspect script<\/button>/);
   assert.deepEqual(sources,[{path:'scripts/experiment.py',line:1}]);
   assert.doesNotMatch(html,/data-folder=|data-copy-folder=/);
@@ -145,7 +147,7 @@ test('untrusted names, paths and extraction notes remain escaped text',()=>{
 });
 
 test('bounded folder rendering announces truncation instead of silently losing paths',()=>{
-  const folders=Array.from({length:240},(_,index)=>folder({path:'results/'+index,display:'results/'+index,source:undefined}));
+  const folders=Array.from({length:240},(_,index)=>folder({path:'results/'+index}));
   const {html,registered}=render(folders);
   assert.equal(registered.length,200);
   assert.match(html,/200\+ folders/);

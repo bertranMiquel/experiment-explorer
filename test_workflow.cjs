@@ -6,7 +6,8 @@ const test = (name, fn) => tests.push([name,fn]);
 const location = (path,line=1) => ({path,line});
 const declaration = (run,value='results/shared') => ({flag:'output-dir',value,status:'literal',source:location(run,8)});
 function folder(run, overrides={}) {
-  return {path:'results/shared',display:'results/shared',source:{path:'results/shared',kind:'directory'},
+  const path=overrides.path === undefined ? 'results/shared' : overrides.path;
+  return {path,display:path,exists:true,source:path === null ? undefined : {path,kind:'directory'},
     declarations:[declaration(run)],sampled_results:4,explicit_records:1,association:'possible',
     reason:'A sampled record names this launcher.',...overrides};
 }
@@ -75,16 +76,17 @@ test('candidate directories stay inferred and visibility does not reassign total
   assert.match(graph.explanation,/1 launchers are in the current visibility view/);
   assert.equal(graph.nodes.find(node=>node.id==='launchers').title,'1 launchers');
 });
-test('unresolved declarations preserve their text and never invent directory links',()=>{
+test('unverified declarations never become reported folders or workflow output nodes',()=>{
   const runs = [{id:'a',result_folders:[folder('a',{path:null,display:'$RESULTS',source:null,sampled_results:0,explicit_records:0,association:'declared'})]},
     {id:'b',result_folders:[folder('b',{path:null,display:'$RESULTS',source:{path:'elsewhere',kind:'directory'},sampled_results:0,explicit_records:0,association:'declared'})]}];
-  const [summary] = workflow.foldersFor(runs);
-  assert.equal(summary.display,'$RESULTS');
-  assert.equal(summary.path,null);
-  assert.equal(summary.source,undefined);
-  assert.equal(summary.association,'declared');
-  assert.equal(summary.declared_runs,2);
-  assert.match(summary.reason,/no indexed results.*bounded sample/);
+  assert.deepEqual(workflow.foldersFor(runs),[]);
+  const {snapshot,group}=fixture();
+  runs[0].result_folders.push(folder('a',{path:'&'}),folder('a',{path:'results/missing',exists:false}),
+    folder('a',{path:'results/old-snapshot',exists:undefined}),
+    folder('a',{path:'results/wrong-source',source:{path:'results/different',kind:'directory'}}));
+  group.members=['a','b'];
+  assert.deepEqual(workflow.foldersFor(runs),[]);
+  assert.equal(workflow.graphFor(snapshot,group,runs).nodes.filter(node=>node.kind==='output').length,0);
 });
 test('generated plots and embeddings stay separate from reference paths and Slurm logs',()=>{
   const {snapshot,group,runs} = fixture();
@@ -292,7 +294,7 @@ test('fallback category order is not inferred across unrelated source files',()=
 });
 test('graph caps nodes, output folders and evidence while retaining valid edge references',()=>{
   const {snapshot,group,runs} = fixture();
-  runs[0].result_folders = Array.from({length:30},(_,i)=>folder('a.sh',{path:'results/'+i,display:'results/'+i,source:null}));
+  runs[0].result_folders = Array.from({length:30},(_,i)=>folder('a.sh',{path:'results/'+i,display:'results/'+i}));
   const evidence = Array.from({length:50},(_,i)=>({name:'train_'+i,source:location('src/entry.py',i+1)}));
   snapshot.traces['src/run_experiment.py'].steps=Array.from({length:40},(_,i)=>({title:'Operation '+i,evidence}));
   const graph=workflow.graphFor(snapshot,group,runs);

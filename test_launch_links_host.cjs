@@ -31,6 +31,9 @@ const largeFd=fs.openSync(path.join(rootA,LARGE),'w');
 fs.ftruncateSync(largeFd,2_500_000);fs.closeSync(largeFd);
 fs.symlinkSync(path.join(outside,'escape.sh'),path.join(rootA,'runfiles/escape.sh'));
 fs.symlinkSync(path.join(outside,'escape.out'),path.join(rootA,'logs/escape.out'));
+fs.symlinkSync(outside,path.join(rootA,'results/escape'));
+write(rootA,'results/not-directory');
+fs.mkdirSync(path.join(rootA,'results/deleted-after-scan'));
 fs.mkdirSync(path.join(rootA,'runfiles/directory.sh'));
 let revision=0;
 function fixture(root) {
@@ -43,7 +46,8 @@ function fixture(root) {
     logs:index ? [] : [{kind:'stdout',value:TEMPLATE},{kind:'stderr',value:'logs/with space_%j.err'},
       {kind:'stdout',value:LONG},{kind:'stdout',value:EXACT_LIMIT}],
     log_folders:index ? [] : [{path:'logs',display:'logs/$PROJECT',copy_path:'/expected/external/logs',source:{path:'logs',kind:'directory'}}],
-    result_folders:[{path:'results/train',display:'results/train',source:{path:'results/train',kind:'directory'}}],
+    result_folders:['results/train',...(root===rootA ? ['results/escape','results/not-directory','results/deleted-after-scan'] : [])]
+      .map(folder=>({path:folder,display:folder,exists:true,source:{path:folder,kind:'directory'}})),
     artifact_counts:{possible:0}}));
   return {schema:1,root,scan:{seconds:0.01},runs,groups:[{id:'train',label:'src/train.py',entry_path:'src/train.py',
     members:runs.map(run=>run.id),modified:Date.now()/1000,basis:'Same canonical Python entry file.',folders:['runfiles'],
@@ -180,6 +184,16 @@ function cleanup(){for(const subscription of context.subscriptions) subscription
   assert.equal(reveals().length,beforeFolder+1);assert.equal(reveals().at(-1).args[0].fsPath,path.join(rootA,'logs'));
   passed('declared log-folder directory sources reuse the existing safe Explorer folder shortcut');
 
+  fs.rmdirSync(path.join(rootA,'results/deleted-after-scan'));
+  for (const candidate of ['results/escape','results/not-directory','results/deleted-after-scan']) {
+    const before=reveals().length;await send({type:'revealFolder',path:candidate});
+    assert.equal(reveals().length,before,candidate);
+  }
+  assert.ok(errors.some(message=>/Cannot reveal folder:/.test(message)));
+  await send({type:'revealFolder',path:'results/train'});
+  assert.equal(reveals().at(-1).args[0].fsPath,path.join(rootA,'results/train'));
+  passed('folder opening rechecks existence, directory type and realpath containment when the user clicks');
+
   clipboardFailure=true;
   const beforeFailure=copies();await send({type:'copyLaunchPath',path:SH});clipboardFailure=false;
   assert.equal(copies(),beforeFailure);assert.match(lastPost('error').message,/Clipboard unavailable/);
@@ -194,6 +208,18 @@ function cleanup(){for(const subscription of context.subscriptions) subscription
   assert.equal(copies(),staleCopies);assert.equal(reveals().length,staleReveals);
   await send({type:'copyLaunchPath',path:'runfiles/replacement.sh'});assert.equal(copied.at(-1),'runfiles/replacement.sh');
   passed('rescan replaces shortcut allowlists rather than preserving launcher paths removed from the snapshot');
+
+  let releasePendingFolder,notifyFolderPaused;
+  const folderPaused=new Promise(resolve=>{notifyFolderPaused=resolve;});
+  const folderPending=new Promise(resolve=>{releasePendingFolder=resolve;});
+  realpathPause={path:path.join(rootA,'results/train'),entered:notifyFolderPaused,pending:folderPending};
+  const beforePendingFolder=reveals().length;
+  const pendingFolder=send({type:'revealFolder',path:'results/train'});
+  await folderPaused;
+  await commands.get('experimentExplorer.refresh')();
+  releasePendingFolder();await pendingFolder;
+  assert.equal(reveals().length,beforePendingFolder);
+  passed('a rescan during folder validation cancels the stale shortcut even when the repository is unchanged');
 
   let releasePendingReveal,notifyRevealPaused;
   const paused=new Promise(resolve=>{notifyRevealPaused=resolve;});

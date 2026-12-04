@@ -23,6 +23,8 @@ for(const name of relativeFiles(root).filter(name=>name.endsWith('.sh'))){
 // Importing or executing project code would fail. AST navigation still works.
 for(const name of ['demo_project/experiment.py','demo_project/operations.py'])
   fs.appendFileSync(path.join(root,name),'\nraise RuntimeError("Static demo source must never be imported or executed by this test")\n');
+// Empty but existing destinations must remain accessible without result files.
+fs.mkdirSync(path.join(root,'results','demo-default'),{recursive:true});
 const beforeScan=digest(root),commands=new Map(),storage=new Map(),providers=new Map();
 const errors=[],information=[],scans=[],uri=file=>({scheme:'file',fsPath:file,path:file,toString:()=> 'file:'+file});
 const disposable={dispose(){}},clone=value=>JSON.parse(JSON.stringify(value));
@@ -102,7 +104,7 @@ let checks=0;const passed=label=>{checks++;console.log('PASS:',label);};
   assert.ok(plot.matches.every(match=>match.status==='possible'));
   for(const artifact of snapshot.artifacts.filter(artifact=>artifact.kind==='log'))assert.ok(artifact.matches.every(match=>match.status==='possible'));
   const defaultFolder=defaultRun.result_folders.find(folder=>folder.path==='results/demo-default');
-  assert.ok(defaultFolder.source);assert.ok(defaultFolder.declarations.some(declaration=>declaration.origin==='python-default'));
+  assert.ok(defaultFolder.source);assert.equal(defaultFolder.exists,true);assert.ok(defaultFolder.declarations.some(declaration=>declaration.origin==='python-default'));
   const brief=briefModel.build(snapshot,family,{visibility:visibilityModel.sanitize({filter:'all'}),now:Date.now()});
   assert.match(brief,/## Generated output folders/);assert.match(brief,/results\/tiny-a/);assert.match(brief,/## Evidence limits and warnings/);
   assert.ok(brief.length<=briefModel.limits.report);
@@ -147,7 +149,7 @@ let checks=0;const passed=label=>{checks++;console.log('PASS:',label);};
   for(const asset of ['visibility.js','workflow.js','canvas.js','organization.js','descriptions.js','outputs.js','comparison.js','coverage.js','launch_links.js','app.js'])
     vm.runInContext(fs.readFileSync(path.join(__dirname,'media',asset),'utf8'),browser,{filename:asset});
   const send=message=>windowListeners.message({data:message});
-  const click=dataset=>listeners.click({target:{dataset,closest:selector=>selector==='button'?{dataset}:null},preventDefault(){}});
+  const click=dataset=>listeners.click({target:{dataset,closest:selector=>selector==='button' || (selector==='[data-workflow-node]' && dataset.workflowNode)?{dataset}:null},preventDefault(){}});
   const change=target=>listeners.change({target}),last=type=>messages.slice().reverse().find(message=>message.type===type);
   const evidence=JSON.stringify([snapshot.runs,snapshot.groups,snapshot.traces,snapshot.artifacts]);
   send({type:'snapshot',snapshot:{...snapshot,root:root+'<img src=x onerror=alert(1)>'},runId:null,groupId:null});
@@ -195,6 +197,58 @@ let checks=0;const passed=label=>{checks++;console.log('PASS:',label);};
   assert.deepEqual(digest(root),beforeScan,'read-only scan and UI edits leave every fixture byte unchanged');
   assert.deepEqual(digest(demo),originalDemo,'checked-in demo is never modified by tests');assert.equal(scans.length,1);
   passed('parameter/pasted-command authoring, preview escaping and diff-review gating preserve evidence and fixture bytes');
+  const declaredSnapshot=clone(snapshot);
+  declaredSnapshot.runs.find(run=>run.id===selectedRun.id).outputs.push({flag:'figure-dir',value:'results/not-created',
+    cwd:'.',command_index:0,role:'generated',origin:'python-writer',status:'candidate',
+    basis:'Static writer destination',source:{path:'demo_project/operations.py',line:1},notes:['Runtime path may change.']});
+  send({...payload,snapshot:declaredSnapshot,runId:selectedRun.id,groupId:null});
+  assert.match(app.innerHTML,/Declared output paths · source evidence/);
+  assert.match(app.innerHTML,/<code>results\/not-created<\/code>/);
+  assert.match(app.innerHTML,/Python writer candidate/);
+  assert.match(app.innerHTML,/do not establish that a folder exists/);
+  assert.doesNotMatch(app.innerHTML,/<code class="outputs-folder-path">results\/not-created<\/code>/);
+  click({group:family.id});assert.match(app.innerHTML,/<code>results\/not-created<\/code>/,'shared source retains scoped declarations');
+  send({...payload,runId:selectedRun.id,groupId:null});
+  passed('unverified Python destinations remain source facts in collapsed details without becoming generated folders');
+  const sectionTag=key=>app.innerHTML.match(new RegExp('<details\\b[^>]*data-detail-section="'+key+'"[^>]*>'))?.[0];
+  const isOpen=tag=>/\sopen(?:\s|>|=)/.test(tag || '');
+  const toggle=(key,open)=>listeners.toggle({target:{dataset:{disclosureKey:key,
+    disclosureContext:savedState.selected ? 'run:'+savedState.selected : 'group:'+savedState.selectedGroup},open}});
+  click({run:selectedRun.id});
+  for(const key of ['description','outputs','links','organization','slurm','paths','shell','pipeline','artifacts'])
+    assert.ok(sectionTag(key),`single-run ${key} is independently collapsible`);
+  assert.ok(isOpen(sectionTag('outputs')));assert.ok(isOpen(sectionTag('links')));
+  assert.ok(!isOpen(sectionTag('slurm')));toggle('slurm',true);
+  click({group:family.id});
+  for(const key of ['description','outputs','links','organization','workflow','parameters','authoring','matching','launchers','source'])
+    assert.ok(sectionTag(key),`group ${key} is independently collapsible`);
+  assert.ok(isOpen(sectionTag('workflow')));assert.ok(!isOpen(sectionTag('authoring')));
+  const nestedKey='nested:Interpretation limits and scan warnings:0';
+  toggle(nestedKey,true);toggle('workflow',false);click({workflowNode:'entry'});
+  assert.ok(!isOpen(sectionTag('workflow')),'block inspection rerender preserves collapsed workflow');
+  assert.ok(isOpen(app.innerHTML.match(new RegExp('<details\\b[^>]*data-disclosure-key="'+nestedKey+'"[^>]*>'))?.[0]));
+  click({run:selectedRun.id});assert.ok(isOpen(sectionTag('slurm')),'single-run choices stay separate');
+  click({group:family.id});assert.ok(!isOpen(sectionTag('workflow')),'navigation retains group choices');
+  click({action:'collapse-sections'});
+  assert.ok((app.innerHTML.match(/<details\b[^>]*>/g)||[]).every(tag=>!isOpen(tag)),'collapse all includes nested sections');
+  const beforeCollapsedDraft=clone(savedState.drafts);
+  click({action:'expand-sections'});
+  assert.ok((app.innerHTML.match(/<details\b[^>]*>/g)||[]).every(isOpen),'expand all includes nested sections');
+  assert.deepEqual(clone(savedState.drafts),beforeCollapsedDraft,'disclosure controls preserve parameter drafts');
+  toggle('outputs',false);click({workflowNode:'entry'});assert.ok(!isOpen(sectionTag('outputs')));
+  const restoredState=clone(savedState),reloadListeners={},reloadApp={innerHTML:'',addEventListener(){}};
+  const reloaded=vm.createContext({console,document:{getElementById:id=>id==='app'?reloadApp:input},
+    window:{addEventListener(type,listener){reloadListeners[type]=listener;},scrollTo(){}},
+    acquireVsCodeApi:()=>({getState:()=>restoredState,setState(){},postMessage(){}})});
+  for(const asset of ['visibility.js','workflow.js','canvas.js','organization.js','descriptions.js','outputs.js','comparison.js','coverage.js','launch_links.js','app.js'])
+    vm.runInContext(fs.readFileSync(path.join(__dirname,'media',asset),'utf8'),reloaded,{filename:asset});
+  reloadListeners.message({data:{...payload,runId:null,groupId:family.id}});
+  assert.ok(!isOpen(reloadApp.innerHTML.match(/<details\b[^>]*data-detail-section="outputs"[^>]*>/)?.[0]),'webview restore preserves folder section choice');
+  assert.ok(isOpen(reloadApp.innerHTML.match(/<details\b[^>]*data-detail-section="parameters"[^>]*>/)?.[0]));
+  send({...payload,snapshot:{...snapshot,root:root+'-other'},runId:null,groupId:family.id});
+  assert.ok(isOpen(sectionTag('outputs')),'repository switch clears disclosure preferences');
+  assert.ok(!isOpen(sectionTag('authoring')),'repository switch restores sensible defaults');
+  passed('all experiment/run sections collapse; nested choices persist through rerenders, navigation and webview restore without changing drafts');
   console.log(`PASS: ${checks} portable integration scenarios; ${snapshot.runs.length} launchers → ${snapshot.groups.length} groups. No graphical UI or runtime-pipeline claim.`);
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>{
   for(const subscription of context.subscriptions)subscription?.dispose?.();

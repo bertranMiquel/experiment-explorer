@@ -2,7 +2,7 @@
   "name": "experiment-explorer",
   "displayName": "Experiment Explorer",
   "description": "Explore Slurm/Python experiments, source workflows, output folders and logs locally in VS Code.",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "publisher": "local-research",
   "engines": {
     "vscode": "^1.85.0"

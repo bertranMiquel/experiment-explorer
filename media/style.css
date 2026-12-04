@@ -168,3 +168,17 @@ ul { padding-left: 22px; }
 @media (max-width: 580px) { .launch-links-section { padding: 12px; } .launch-links-launcher-heading > div:first-child { flex-basis: 100%; } }
 @media (forced-colors: active) { .launch-links-section, .launch-links-launcher { border-color: CanvasText; } .launch-links-status { color: CanvasText; } }
 @media(max-width: 800px) { main { padding: 18px; } .split, .workflow-layout { grid-template-columns: 1fr; } .workflow-canvas svg { height: 560px; } table { font-size: 14px; } th, td { padding: 7px; } }
+
+.detail-section-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 18px 0; }
+.detail-section-controls .note { font-size: 12px; }
+.detail-section { margin: 14px 0; border: 1px solid var(--vscode-panel-border, #435166); border-radius: 7px; min-width: 0; }
+.detail-section > summary { padding: 11px 15px; color: var(--vscode-editor-foreground, #dce3ed); font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.detail-section > summary:hover { background: var(--vscode-list-hoverBackground, #203041); }
+.detail-section[open] > summary { border-bottom: 1px solid var(--vscode-panel-border, #435166); }
+.detail-section-content { padding: 15px; min-width: 0; }
+.detail-section-content > :first-child { margin-top: 0; }
+.detail-section-content > :last-child { margin-bottom: 0; }
+.detail-section-content > .outputs-section, .detail-section-content > .launch-links-section, .detail-section-content > .launcher-authoring { border: 0; padding: 0; margin: 0; background: transparent; }
+.detail-section-content > .workflow-section > p:first-child { margin-top: 0; }
+@media (max-width: 580px) { .detail-section > summary { padding: 10px 12px; } .detail-section-content { padding: 12px; } }
+@media (forced-colors: active) { .detail-section, .detail-section[open] > summary { border-color: CanvasText; } }

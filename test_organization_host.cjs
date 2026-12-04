@@ -9,7 +9,12 @@ let provider, treeOptions, onMessage, webview, rejectWrites = false, copied, blo
 const uri = file=>({fsPath:file,toString:()=>file});
 const disposable = {dispose(){}};
 const source = root=>({schema:1,root,scan:{seconds:0.01},groups:[{id:'g',label:'src/train.py',members:['run.sh','second.sh'],basis:'Same entry point',folders:['runfiles']}],
-  runs:['run.sh','second.sh'].map(id=>({id,path:id,experiment:'g',experiments:['g'],source:{path:id,line:1},job:{},commands:[],artifact_counts:{possible:0},result_folders:[{path:'results/plots',display:'results/plots'},{path:null,display:'${DEST}/plots'}]})),traces:{}});
+  runs:['run.sh','second.sh'].map(id=>({id,path:id,experiment:'g',experiments:['g'],source:{path:id,line:1},job:{},commands:[],artifact_counts:{possible:0},result_folders:[
+    {path:'results/plots',display:'results/plots',exists:true,source:{path:'results/plots',kind:'directory'}},
+    {path:null,display:'${DEST}/plots'}, {path:'&',display:'&'},
+    {path:'results/missing',display:'results/missing',source:{path:'results/missing',kind:'directory'}},
+    {path:'results/wrong-source',display:'results/wrong-source',exists:true,source:{path:'elsewhere',kind:'directory'}}
+  ]})),traces:{}});
 const initialA = source('/repository/a');
 const vscode = {
   EventEmitter:class {event=()=>disposable; fire(){} dispose(){}},
@@ -123,10 +128,12 @@ const update = patch=>send({action:'updateItem',kind:'group',id:'g',patch});
   assert.equal(copied,undefined);
   await onMessage({type:'copyFolder',root:'/repository/a',path:'results/plots'});
   assert.equal(copied,'results/plots');
-  await onMessage({type:'copyFolder',root:'/repository/a',path:'${DEST}/plots'});
-  assert.equal(copied,'${DEST}/plots');
+  for (const candidate of ['${DEST}/plots','&','results/missing','results/wrong-source']) {
+    await onMessage({type:'copyFolder',root:'/repository/a',path:candidate});
+    assert.equal(copied,'results/plots','reject unverified output folder '+candidate);
+  }
   assert.equal(last('copied').root,'/repository/a');
-  console.log('PASS: output copy accepts only paths present in the current repository snapshot');
+  console.log('PASS: output copy accepts only verified existing directory paths in the current repository snapshot');
 
   const view = {action:'saveView',id:'v:one',name:'Baseline',query:'direction',collectionId:'c:paper',tag:'baseline',sortBy:'name',onlyRepresentatives:false,visibilityFilter:'active'};
   await send(view);
